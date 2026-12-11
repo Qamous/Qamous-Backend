@@ -13,7 +13,10 @@ A daytime quota hold wakes at 22:00 UTC. Existing checkpoints that were already 
 ## Monitoring and deployment
 
 Before starting a packet, the importer checks both provider usage and remaining
-shared ledger capacity. Ordinary quota waits resume automatically at the next
+shared ledger capacity. It uses the read coordinator's current public headroom
+for that UTC day, subject to the import partition and the 200,000-read packet
+reservation. Interactive and essential reserves stay available to the website.
+Ordinary quota waits resume automatically at the next
 eligible window. A one-time accounting-policy upgrade can reassess an old quota
 hold, but never clears an uncertain in-flight transaction or integrity halt.
 

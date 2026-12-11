@@ -22,6 +22,9 @@ request with up to 12,000 UTF-8 bytes of message content and 512 output tokens.
 Reasoning is disabled. A failed or empty completion returns the retrieved
 definitions with their original links and credits. An empty result skips
 generation. Guest, member and verification limits apply to both answer modes.
+Exact headwords can use the same revision-checked library as dictionary
+search. For open-ended questions, the chatbot tries live retrieval and can
+use matching published entries when the SQL budget is exhausted.
 
 Background indexing admits 100 batches per UTC day, each with up to 10 changed
 member entries and 18,000 UTF-8 bytes in total. Remaining entries can be

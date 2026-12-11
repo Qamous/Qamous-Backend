@@ -204,6 +204,23 @@ test('tier-aware importer preflight preserves the essential reserve without trea
   assert.equal(importLedgerCapacity(status,at('22:00:00')).reason,'do_storage_budget');
 });
 
+test('import preflight uses only the current shared headroom, including after the old split is spent', () => {
+  const status = ledgerStatus();
+  status.usage.ledgerRows = status.usage.tierLedgerRows.public = 60_000;
+  status.storageBudget = {publicRowsAvailable: 250, interactiveLedgerCeiling: 72_000};
+  assert.equal(importLedgerCapacity(status, at('22:00:00')).remainingLedgerRows, 250);
+  assert.equal(importLedgerCapacity(status, at('22:00:00')).allowed, true);
+  status.usage.tierLedgerRows.import = status.policy.ledgerImportRows - 23;
+  status.usage.tierLedgerRows.public = status.usage.ledgerRows - status.usage.tierLedgerRows.import;
+  assert.equal(importLedgerCapacity(status, at('22:00:00')).allowed, false);
+  status.usage.tierLedgerRows.public = status.usage.ledgerRows;
+  status.usage.tierLedgerRows.import = 0;
+  status.storageBudget.publicRowsAvailable = 0;
+  assert.equal(importLedgerCapacity(status, at('22:00:00')).reason, 'do_storage_budget');
+  status.storageBudget.publicRowsAvailable = null;
+  assert.equal(importLedgerCapacity(status, at('22:00:00')).reason, 'coordinator_unavailable');
+});
+
 test('a measured batch receipt survives audit failure without a second 10k write charge',async()=>{
   const f=await fixture();let audits=0,batches=0;
   f.env.DB.batch=async()=>[{success:true,meta:{rows_written:batches++?0:300,rows_read:10,size_after:1000}}];
