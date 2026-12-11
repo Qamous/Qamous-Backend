@@ -7,6 +7,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {buildLibrary} from './build-library.mjs';
 
+// Rebuild older publications once to install the weighted homepage index.
+const publisherSchema=2;
 const root=fileURLToPath(new URL('..',import.meta.url));
 const privateRoot=join(root,'private');
 const cli=join(root,'node_modules/wrangler/bin/wrangler.js');
@@ -57,7 +59,7 @@ async function publishChanges() {
     return version;
   };
   const deployed=await liveVersion();
-  if(JSON.stringify(before)===JSON.stringify(last?.source)&&last?.schema===1&&last.release?.id===deployed.id) {console.log('Published dictionary is current');return;}
+  if(JSON.stringify(before)===JSON.stringify(last?.source)&&last?.schema===publisherSchema&&last.release?.id===deployed.id) {console.log('Published dictionary is current');return;}
   const billing=await get('/public-library/billing');
   const age=Date.now()-Date.parse(billing.observedAt);
   if(billing.accountId!==account||billing.plan!=='Workers Free'||billing.status!=='Active'||!Number.isFinite(age)||age< -60000||age>900000)throw Error('Publisher could not verify active Workers Free');
@@ -80,7 +82,7 @@ async function publishChanges() {
     }
     if(!confirmed)throw Error('Library upload completed but version could not be confirmed');
     const temporary=join(work,'published.json');
-    await writeFile(temporary,JSON.stringify({schema:1,source:before,release:manifest}));
+    await writeFile(temporary,JSON.stringify({schema:publisherSchema,source:before,release:manifest}));
     await rename(temporary,marker);
     console.log(JSON.stringify({published:manifest.id,words:manifest.words,definitions:manifest.definitions}));
   } finally {await rm(work,{force:true,recursive:true});}

@@ -1,6 +1,16 @@
 import {spellingColumns,withSpellings} from '../src/data.ts';
+import {buildFeedIndex,FEED_ID_CHUNK} from '../src/feed-prefix.ts';
 
 export async function buildExtraLibrary(db,write) {
+  for(const language of [0,1]){
+    const rows=db.prepare('SELECT definitionId,likeCount,dislikeCount FROM public_feed_candidates WHERE isArabic=? ORDER BY definitionId').iterate(language);
+    const {ids,groups}=buildFeedIndex(rows);
+    await write('feed-groups-'+language,groups);
+    for(let start=0;start<ids.length;start+=FEED_ID_CHUNK){
+      await write('feed-ids-'+language+'-'+(start/FEED_ID_CHUNK),ids.slice(start,start+FEED_ID_CHUNK));
+    }
+  }
+
   // The raw word resource preserves the original spelling and creation fields.
   // Limit publication to publicly visible dictionary entries.
   const words=db.prepare(`SELECT w.id,w.userId,w.arabicWord,w.francoArabicWord,w.createdAt,w.reportCount,w.canonicalArabic,

@@ -59,6 +59,12 @@ metadata and related-word lists use the same interval. Expired daily deadlines
 are renewed durably even when the payload is unchanged, so object restarts do
 not repeatedly reload the same content. Every API
 read checks that revision; edits and moderation invalidate it immediately.
+The homepage requests `/definitions/feed?script=franco&limit=10` (or `script=ar`).
+A limit from 1 through 50 returns `{definitionIds,hasMore}` with a fresh,
+vote-weighted sample without replacement. The private release groups IDs by
+their exact vote weight and serves only the selected ID shards. Omitting the
+limit returns the complete weighted order in `{definitionIds}`.
+
 Feed candidates are fresh for 24 hours under their scoped revision. A refresh reads the
 language index in keyset pages of 8,192 candidates. Votes and import packets invalidate
 the affected word and card groups plus discovery before submitting their D1 write.
