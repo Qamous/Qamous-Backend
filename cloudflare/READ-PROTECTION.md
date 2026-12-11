@@ -1,5 +1,29 @@
 # Public reads and D1 quota protection
 
+## Published dictionary
+
+The API can serve current dictionary entries, feed cards, search and browse
+data through the private service binding `PUBLIC_LIBRARY`. The separate Worker
+`qamous-public-library` serves versioned static JSON assets and has no public
+hostname. Ordinary readers receive the same public definitions, examples and
+source credits as the live API. Accounts and writes use the live database.
+
+A release captures the public revision and importer checkpoint around a D1
+export. Its builder projects the visible dictionary locally and checks it for
+private account fields before publication. One scoped revision check after a
+lookup prevents an in-flight edit, withdrawal, or import from serving an old
+result. A missing asset or a newer scope goes through the live reader. The
+previous publication continues serving unchanged entries during rebuilds.
+
+Run `node scripts/refresh-public-library.mjs` from the Cloudflare project to
+check for changes and publish when needed. The process reads the existing
+private importer access file, or the path in `QAMOUS_IMPORT_ACCESS_FILE`, and
+checks live billing before publishing. It retains the last successful
+checkpoint in the ignored `private/published-library-state.json`. Generated
+assets and private exports must stay out of Git. The website availability
+workflow exercises real bilingual definitions and search results every half
+hour. It can also be run on demand from GitHub Actions.
+
 ## Restoring normal operation
 
 Normal operation uses prepared public cards and a resource-keyed mutable shared

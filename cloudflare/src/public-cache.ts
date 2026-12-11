@@ -10,6 +10,7 @@ import { storePreparedCards } from './public-card-payloads.ts';
 import { PUBLIC_CACHE_CONTENT_V2 as CONTENT, PUBLIC_CACHE_REVISION as REVISION, validPublicCacheKey, validatePublicSeed } from './public-cache-keys.ts';
 import {publicFreshMs,PUBLIC_STALE_MS as STALE_MS} from './public-cache-policy.ts';
 import {PublicCacheLoadGate} from './public-cache-load-gate.ts';
+import {publishedResources} from './public-library.ts';
 
 // Only the exact current scoped revision is eligible. A quota outage may last
 // through a reset; unchanged, unwithdrawn content remains browsable meanwhile.
@@ -121,6 +122,8 @@ export async function publicData<T>(env: Pick<Env,'PUBLIC_CACHE'>,key: string): 
 
 export async function publicDataMany<T>(env: Pick<Env,'PUBLIC_CACHE'>,keys: string[]): Promise<T[]> {
   if(!keys.length) return [];
+  const published=await publishedResources<T>(env,keys);
+  if(published)return published;
   // Check each resource before and after loading. An unrelated mutation may
   // advance the coordinator's clock without invalidating this response.
   const coordinator=env.PUBLIC_CACHE.getByName(REVISION);

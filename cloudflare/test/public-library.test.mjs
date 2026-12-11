@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {withPublicLibrary,publishedResources} from '../src/public-library.ts';
+import {checkLibraryConfig} from '../scripts/refresh-public-library.mjs';
+import {readFile} from 'node:fs/promises';
+const release='1234567890abcdef12345678';
+function fixture({version=2,revision=4,pending=false}={}){
+  const reads=[];
+  let checks=0;
+  const PUBLIC_LIBRARY={fetch:async url=>{
+    const path=new URL(url).pathname;reads.push(path);
+    if(path==='/manifest.json')return Response.json({schema:1,id:release,revision:4});
+    if(path==='/'+release+'/words-0.json')return Response.json({7:{canonicalWordId:7,ids:[3]}});
+    if(path==='/'+release+'/cards-0.json')return Response.json({3:{id:3,wordId:7,definitionId:3,arabicWord:'اختبار',definition:'A test',isArabic:1}});
+    return new Response(null,{status:404});
+  }};
+  const PUBLIC_CACHE={getByName:()=>({snapshot:async keys=>{
+    checks++;return {revision,versions:keys.map(()=>version),pending:keys.map(()=>pending)};
+  }})};
+  return {env:{PUBLIC_LIBRARY,PUBLIC_CACHE},reads,checks:()=>checks};
+}
+
+test('published word and cards are served under a single current scoped check',async()=>{
+  const f=fixture();
+  const [word,items]=await publishedResources(f.env,['word:7','items:3']);
+  assert.equal(word[0].word.id,7);assert.equal(word[0].definition,'A test');
+  assert.equal(items[0].definitionId,3);assert.equal(f.checks(),1);
+  assert.equal(f.reads.filter(path=>path.endsWith('cards-0.json')).length,1);
+});
+test('missing, modified, pending, and rolled-back data defer to live readers',async()=>{
+  for(const state of [{version:5,revision:5},{pending:true},{revision:3}]) {
+    assert.equal(await publishedResources(fixture(state).env,['word:7']),undefined);
+  }
+  assert.equal(await publishedResources(fixture().env,['word:999']),undefined);
+  assert.equal(await publishedResources(fixture().env,['items:3,201']),undefined);
+});
+test('race with removal while reading immutable data suppresses result',async()=>{
+  const f=fixture();let version=4;
+  f.env.PUBLIC_CACHE.getByName=()=>({snapshot:async()=>({revision:version,versions:[version],pending:[false]})});
+  const result=await withPublicLibrary(f.env,'explore:search',async read=>{const value=await read('cards-0');version++;return value;});
+  assert.equal(result,undefined);
+});
+test('library can only be deployed without a public route or executable script',async()=>{
+  const config=JSON.parse(await readFile(new URL('../wrangler.library.jsonc',import.meta.url),'utf8'));
+  checkLibraryConfig(config);
+  for(const change of [{workers_dev:true},{preview_urls:true},{routes:['*']},{main:'src/index.ts'}])
+    assert.throws(()=>checkLibraryConfig({...config,...change}));
+});
