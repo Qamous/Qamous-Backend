@@ -1,4 +1,3 @@
-import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {createWriteStream} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
@@ -8,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {buildLibrary} from './build-library.mjs';
+import {fileSha256} from './library-sql-export.mjs';
 import {librarySource,publisherFormat,sameLibrarySource} from '../src/library-source.ts';
 
 const importer='https://qamous-import.anthonyyoussef01.workers.dev';
@@ -99,7 +99,7 @@ async function publishChanges() {
     await downloadExport(get,sql);
     const after=await capture();
     if(!sameLibrarySource(before,after))throw Error('Content changed during export; retry at next check');
-    const sha256=createHash('sha256').update(await readFile(sql)).digest('hex');
+    const sha256=await fileSha256(sql);
     await writeFile(metadata,JSON.stringify({source:before,before:before.revision,after:after.revision,start,end:new Date().toISOString(),databaseId:database,sha256}));
     const manifest=await buildLibrary(sql,metadata,output);
     const [current,latestSource]=await Promise.all([liveVersion(),capture()]);

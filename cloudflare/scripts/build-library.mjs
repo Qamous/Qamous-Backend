@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {resolvePublicData,publicItems,exploreCacheKey} from '../src/public-data.ts';
 import {validatePublicSeed} from '../src/public-cache-keys.ts';
 import {librarySource,publisherFormat} from '../src/library-source.ts';
+import {loadSqlExport} from './library-sql-export.mjs';
 
 function localReader(db) {
   return {
@@ -30,16 +31,14 @@ export async function buildLibrary(sqlFile,metadataFile,output) {
   if(meta.source!==undefined&&source?.revision!==revision)throw Error('Publication source must match the verified export revision');
   if(!Number.isSafeInteger(revision)||revision<1||revision!==meta.after||meta.databaseId!=='d0587244-4f3d-4209-b246-55cefbce7555')
     throw Error('A revision-fenced Qamous export is required');
-  const bytes=await readFile(sqlFile);
-  const hash=createHash('sha256').update(bytes).digest('hex');
-  if(hash!==meta.sha256) throw Error('Export checksum mismatch');
-  const id=createHash('sha256').update(hash+':'+revision+':'+Date.now()).digest('hex').slice(0,24);
+  const id=createHash('sha256').update(meta.sha256+':'+revision+':'+Date.now()).digest('hex').slice(0,24);
   await mkdir(output,{recursive:true});
   if((await readdir(output)).length)throw Error('Build into an empty output directory');
-  const dir=join(output,id);await mkdir(dir);
+  const dir=join(output,id);
   const db=new DatabaseSync(':memory:');
   try {
-    db.exec('PRAGMA foreign_keys=OFF');db.exec(bytes.toString('utf8'));
+    db.exec('PRAGMA foreign_keys=OFF');await loadSqlExport(db,sqlFile,meta.sha256);
+    await mkdir(dir);
     const credentials=db.prepare('SELECT email,password FROM users').all().flatMap(row=>[row.email,row.password]).filter(value=>typeof value==='string'&&value.length>=8);
     db.exec(`CREATE TEMP VIEW public_definitions AS SELECT * FROM definitions WHERE displayLanguage!='hidden';
     CREATE TEMP TABLE "definition-likes-dislikes"(definitionId INTEGER,userId INTEGER,liked INTEGER);
