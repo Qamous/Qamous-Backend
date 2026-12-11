@@ -36,7 +36,7 @@ function fixture() {
   }});return make();},async batch(statements){sql.exec('BEGIN');try{const results=await Promise.all(statements.map(statement=>statement.all()));sql.exec('COMMIT');return results;}catch(error){sql.exec('ROLLBACK');throw error;}}};
   const seed=async()=>storePreparedCards(db,await publicItems(db,[1,2,3,4]));
   const saved=()=>sql.prepare('SELECT definitionId FROM public_card_payloads ORDER BY definitionId').all().map(row=>row.definitionId);
-  const candidates=()=>[0,1].map(language=>sql.prepare(preparedFeedCandidatesSql).all(language));
+  const candidates=()=>[0,1].map(language=>sql.prepare(preparedFeedCandidatesSql).all(language,0));
   const authoritative=()=>[0,1].map(language=>sql.prepare(feedCandidatesSql).all(language).sort((a,b)=>a.definitionId-b.definitionId));
   return {sql,db,reads,seed,saved,candidates,authoritative};
 }

@@ -7,9 +7,9 @@ type Manifest={schema:number;id:string;revision:number;cardBucketSize?:number};
 type Reader=((name:string)=>Promise<unknown>)&{cardBucketSize?:number};
 const manifests=new WeakMap<AssetBinding,{until:number;value:Promise<Manifest|undefined>}>();
 
-async function manifest(binding:AssetBinding):Promise<Manifest|undefined> {
+async function manifest(binding:AssetBinding,fresh=false):Promise<Manifest|undefined> {
   const saved=manifests.get(binding);
-  if(saved&&saved.until>Date.now())return saved.value;
+  if(!fresh&&saved&&saved.until>Date.now())return saved.value;
   const value=(async()=>{
     const response=await binding.fetch('https://library.internal/manifest.json');
     if(!response.ok){await response.body?.cancel();return;}
@@ -17,7 +17,19 @@ async function manifest(binding:AssetBinding):Promise<Manifest|undefined> {
     if(result.schema===1&&/^[a-f0-9]{24}$/.test(result.id)&&Number.isSafeInteger(result.revision)&&result.revision>=1)return result;
   })();
   manifests.set(binding,{until:Date.now()+30_000,value});
-  return value;
+  try {
+    const result=await value;
+    if(!result&&manifests.get(binding)?.value===value)manifests.delete(binding);
+    return result;
+  } catch(error) {
+    if(manifests.get(binding)?.value===value)manifests.delete(binding);
+    throw error;
+  }
+}
+
+export async function libraryVersion(env:LibraryEnvironment) {
+  const release=env.PUBLIC_LIBRARY&&await manifest(env.PUBLIC_LIBRARY,true);
+  return release&&{id:release.id,revision:release.revision};
 }
 
 function reader(binding:AssetBinding,release:Manifest):Reader {
@@ -87,8 +99,16 @@ async function publishedValue(key:string,read:Reader):Promise<unknown|undefined>
 async function checkedLibrary<T>(env:LibraryEnvironment,keys:string[],load:(read:Reader)=>Promise<T|undefined>):Promise<T|undefined> {
   if(!env.PUBLIC_LIBRARY)return;
   try {
-    const release=await manifest(env.PUBLIC_LIBRARY);if(!release)return;
-    const result=await load(reader(env.PUBLIC_LIBRARY,release));if(result===undefined)return;
+    let release=await manifest(env.PUBLIC_LIBRARY);if(!release)return;
+    let result=await load(reader(env.PUBLIC_LIBRARY,release));
+    if(result===undefined) {
+      // A deployment can retire the old immutable directory while this
+      // isolate still holds its manifest. Try the new release exactly once.
+      const current=await manifest(env.PUBLIC_LIBRARY,true);
+      if(!current||current.id===release.id)return;
+      release=current;result=await load(reader(env.PUBLIC_LIBRARY,release));
+      if(result===undefined)return;
+    }
     const state=await env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION).snapshot(keys);
     if(!Number.isSafeInteger(state.revision)||state.revision<release.revision||state.versions.length!==keys.length||
       state.pending.length!==keys.length||state.pending.some(Boolean)||

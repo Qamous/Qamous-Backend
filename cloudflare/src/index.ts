@@ -10,7 +10,7 @@ import { countryCodes } from '../../src/utils/country-codes';
 import { validateWriteRequest, requireJson } from './request-policy';
 import { exploreQuery } from './explore';
 import {keywordSearchPage,keywordResults} from './keyword-search';
-import {withPublicLibrary} from './public-library';
+import {withPublicLibrary,libraryVersion} from './public-library';
 import {libraryLucky,libraryWordInfo} from './extra-library';
 import {libraryKeywordPage,librarySuggestions} from './search-library';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
@@ -32,7 +32,7 @@ const deleted={raw:[],affected:1};
 async function publicReactions(c:Context<AppContext>,rows:Row[]) {
   try {return await personalReactions(c.env.DB,rows,c.get('user')?.id||0);}
   catch(error) {
-    if(!(error instanceof ReadBudgetError||quotaMessage(error as Error)))throw error;
+    if(!readUnavailable(error))throw error;
     c.header('X-Qamous-Personalization','unavailable');
     return rows;
   }
@@ -59,6 +59,9 @@ function email(value:unknown):string {
   return v;
 }
 function quotaMessage(error:Error) {return /limit|quota|resource|exceeded/i.test(error.message);}
+function readUnavailable(error:unknown) {
+  return error instanceof ReadBudgetError||error instanceof Error&&(quotaMessage(error)||/overloaded|database is (?:busy|locked)|D1_ERROR.*(?:timeout|unavailable)/i.test(error.message));
+}
 
 app.use('*',async(c,next)=>{
   c.header('X-Content-Type-Options','nosniff');
@@ -103,7 +106,7 @@ app.use('*',async(c,next)=>{
     // authentication cannot reach D1. Preserve its cookie and show public data
     // without personal flags. Account endpoints and writes still fail closed.
     const publicRead=['GET','HEAD'].includes(c.req.method)&&/^\/(?:seo\/|countries(?:\/|$)|posts$|sources$|word\/(?:explore|related|suggestions)$|word\/search\/kwd=|contributors\/|definitions\/(?:feed$|word\/\d+$))/.test(c.req.path);
-    if(!publicRead||!(error instanceof ReadBudgetError||quotaMessage(error as Error)))throw error;
+    if(!publicRead||!readUnavailable(error))throw error;
     c.set('user',null);c.set('sessionKey',null);c.header('X-Qamous-Personalization','unavailable');
   }
   const essential=c.req.path.startsWith('/auth/')||c.req.path.startsWith('/users/reset-password')||(!['GET','HEAD','OPTIONS'].includes(c.req.method)&&!!c.get('user'));
@@ -132,6 +135,11 @@ app.onError((error,c)=>{
 app.get('/',c=>c.json({service:'Qamous',status:'OK'}));
 app.get('/robots.txt',c=>c.text('User-agent: *\nDisallow: /\n'));
 app.get('/auth/health',async c=>{await c.env.DB.prepare('SELECT 1').first();return c.json({status:'OK'});});
+app.get('/public-library/version',async c=>{
+  c.header('Cache-Control','no-store');
+  const release=await libraryVersion(c.env);
+  return release?c.json(release):c.json({message:'Dictionary publication unavailable'},503);
+});
 app.get('/auth/session',c=>{
   const user=c.get('user');
   return c.json({session:user?{passport:{user:publicUser(user,true)}}:{},sessionId:user?'authenticated':null,authenticated:!!user});
@@ -319,12 +327,12 @@ app.get('/word/search/:filter',async c=>{
     const page=keywordSearchPage(new URL(c.req.url).searchParams);
     const term=text(filter.slice(4),'keyword',200);
     const published=await withPublicLibrary(c.env,'explore:search',read=>libraryKeywordPage(read,term,page));
-    if(Array.isArray(published))return c.json(await personalReactions(c.env.DB,published,user));
+    if(Array.isArray(published))return c.json(await publicReactions(c,published));
     if(!page)return c.json(await keywordResults(c.env.DB,term,user,null));
     const params=new URLSearchParams({q:term,page:String(page.page),limit:String(page.limit)});
     if(page.language!==undefined)params.set('language',page.language===1?'ar':'en');
     const data=published??await publicData<{results:Row[];page:number;limit:number;hasMore:boolean}>(c.env,'explore:keyword?'+params);
-    return c.json({...data,results:await personalReactions(c.env.DB,data.results,user)});
+    return c.json({...data,results:await publicReactions(c,data.results)});
   }
   if(filter.startsWith('iso=')) {
     const code=filter.slice(4).toUpperCase();

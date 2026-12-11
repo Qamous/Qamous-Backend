@@ -3,6 +3,8 @@ import {mkdir,mkdtemp,readFile,writeFile,rename,rm} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {tmpdir} from 'node:os';
 import {buildLibrary} from './build-library.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
@@ -26,7 +28,7 @@ export function checkLibraryConfig(config) {
     Object.keys(config.assets).some(k=>!['directory','html_handling','not_found_handling'].includes(k)))throw Error('Expected the private assets-only Qamous library');
 }
 
-export async function refresh() {
+async function publishChanges() {
   await mkdir(privateRoot,{recursive:true});
   const access=JSON.parse(await readFile(process.env.QAMOUS_IMPORT_ACCESS_FILE||join(privateRoot,'cloud-import/access.json'),'utf8'));
   if(access.url!=='https://qamous-import.anthonyyoussef01.workers.dev'||typeof access.adminToken!=='string'||access.adminToken.length<32)throw Error('Verified importer access required');
@@ -47,7 +49,15 @@ export async function refresh() {
   const marker=join(privateRoot,'published-library-state.json');
   let last;
   try {last=JSON.parse(await readFile(marker,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
-  if(JSON.stringify(before)===JSON.stringify(last?.source)&&last?.schema===1) {console.log('Published dictionary is current');return;}
+  const liveVersion=async()=>{
+    const r=await fetch('https://api.qamous.org/public-library/version',{redirect:'error',signal:AbortSignal.timeout(20_000)});
+    if(!r.ok)throw Error('Could not verify the live publication');
+    const version=await r.json();
+    if(!/^[a-f0-9]{24}$/.test(version.id)||!Number.isSafeInteger(version.revision))throw Error('Invalid live publication');
+    return version;
+  };
+  const deployed=await liveVersion();
+  if(JSON.stringify(before)===JSON.stringify(last?.source)&&last?.schema===1&&last.release?.id===deployed.id) {console.log('Published dictionary is current');return;}
   const billing=await get('/public-library/billing');
   const age=Date.now()-Date.parse(billing.observedAt);
   if(billing.accountId!==account||billing.plan!=='Workers Free'||billing.status!=='Active'||!Number.isFinite(age)||age< -60000||age>900000)throw Error('Publisher could not verify active Workers Free');
@@ -61,13 +71,29 @@ export async function refresh() {
     const sha256=createHash('sha256').update(await readFile(sql)).digest('hex');
     await writeFile(metadata,JSON.stringify({before:before.revision,after:after.revision,start,end:new Date().toISOString(),databaseId:database,sha256}));
     const manifest=await buildLibrary(sql,metadata,output);
-    if(JSON.stringify(before)!==JSON.stringify(await capture()))throw Error('Content changed during build; retry at next check');
+    if((await liveVersion()).revision>before.revision)throw Error('A newer publication already exists');
     wrangler(['deploy','--config',configPath,'--assets',output],'Library publication');
+    let confirmed=false;
+    for(let attempt=0;attempt<6&&!confirmed;attempt++){
+      if(attempt)await new Promise(done=>setTimeout(done,5000));
+      confirmed=(await liveVersion()).id===manifest.id;
+    }
+    if(!confirmed)throw Error('Library upload completed but version could not be confirmed');
     const temporary=join(work,'published.json');
     await writeFile(temporary,JSON.stringify({schema:1,source:before,release:manifest}));
     await rename(temporary,marker);
     console.log(JSON.stringify({published:manifest.id,words:manifest.words,definitions:manifest.definitions}));
   } finally {await rm(work,{force:true,recursive:true});}
+}
+
+export async function refresh() {
+  // Same user, same lock across checkouts. SQLite releases it if the process
+  // exits midway. The retained file contains no dictionary or credentials.
+  const lock=new DatabaseSync(join(tmpdir(),'qamous-library-publisher.lock.sqlite'));
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    await publishChanges();
+  } finally {lock.close();}
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await refresh();

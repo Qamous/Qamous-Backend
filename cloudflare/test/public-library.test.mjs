@@ -40,6 +40,19 @@ test('race with removal while reading immutable data suppresses result',async()=
   const result=await withPublicLibrary(f.env,'explore:search',async read=>{const value=await read('cards-0');version++;return value;});
   assert.equal(result,undefined);
 });
+test('a cached manifest can recover immediately when its immutable directory is retired',async()=>{
+  const f=fixture();
+  assert.ok(await publishedResources(f.env,['word:7']));
+  const binding=f.env.PUBLIC_LIBRARY,original=binding.fetch;
+  const next='abcdef0123456789abcdef01';
+  binding.fetch=async url=>{
+    const path=new URL(url).pathname;
+    if(path==='/manifest.json')return Response.json({schema:1,id:next,revision:4});
+    if(path.startsWith('/'+release+'/'))return new Response(null,{status:404});
+    return original(url.replace(next,release));
+  };
+  assert.equal((await publishedResources(f.env,['word:7']))[0][0].definition,'A test');
+});
 test('library can only be deployed without a public route or executable script',async()=>{
   const config=JSON.parse(await readFile(new URL('../wrangler.library.jsonc',import.meta.url),'utf8'));
   checkLibraryConfig(config);
