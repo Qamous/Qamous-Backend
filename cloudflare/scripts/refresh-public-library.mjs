@@ -47,7 +47,16 @@ export async function downloadExport(request,output) {
 }
 
 function wrangler(args,operation) {
-  const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account}});
+  const env={...process.env,CLOUDFLARE_ACCOUNT_ID:account};
+  // Builds authenticates its runner with a user token. Only the dedicated
+  // single-Worker account token authorizes an actual hosted deployment.
+  if(env.WORKERS_CI){
+    if(!env.QAMOUS_ASSET_PUBLISH_TOKEN)throw Error('Missing private library deployment token');
+    env.CLOUDFLARE_API_TOKEN=env.QAMOUS_ASSET_PUBLISH_TOKEN;
+  }
+  delete env.QAMOUS_LIBRARY_READ_KEY;
+  delete env.QAMOUS_ASSET_PUBLISH_TOKEN;
+  const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,env});
   // D1 export can print a signed download URL. Neither subprocess's raw output belongs in automation logs.
   if(result.status!==0)throw Error(operation+' failed (Wrangler exit '+result.status+')');
   return result.stdout;

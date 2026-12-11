@@ -82,8 +82,10 @@ The build uses the encrypted `QAMOUS_LIBRARY_READ_KEY` to request a fixed
 dictionary export from the importer. The importer stores the matching
 `LIBRARY_BUILD_READ_KEY`, the D1 export credential `LIBRARY_EXPORT_TOKEN`,
 and the Cloudflare Builds deploy-hook URL `QAMOUS_LIBRARY_DEPLOY_HOOK`.
-The build's deployment token has the Individual Workers Editor role on
-`qamous-public-library`. The export stays in the temporary build directory.
+Cloudflare Builds requires a user-owned token for its runner identity.
+The encrypted `QAMOUS_ASSET_PUBLISH_TOKEN` used by Wrangler has the
+Individual Workers Editor role on `qamous-public-library`. The export stays
+in the temporary build directory.
 The publisher checks the source around the export, validates each generated
 public projection, and verifies the live release after uploading it.
 
