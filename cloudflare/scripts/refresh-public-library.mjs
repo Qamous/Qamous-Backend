@@ -46,6 +46,25 @@ export async function downloadExport(request,output) {
   throw Error('Private dictionary export timed out');
 }
 
+export async function readPublisherStatus(url,options,fetcher=fetch,delay=ms=>new Promise(done=>setTimeout(done,ms))) {
+  for(let attempt=0;;attempt++){
+    let response;
+    try {response=await fetcher(url,{...options,redirect:'error',signal:AbortSignal.timeout(60_000)});}
+    catch {
+      if(attempt>=3)throw Error('Publisher service could not be reached');
+    }
+    if(response?.ok)return response.json();
+    if(response){
+      await response.body?.cancel();
+      if(attempt>=3||![408,429,500,502,503,504].includes(response.status))
+        throw Error('Publisher status '+new URL(url).pathname+' returned HTTP '+response.status);
+    }
+    // All operations through this broker are read-only. Poll the same ticket
+    // after an intermittent provider error, with a bounded delay.
+    await delay(1000*(2**attempt));
+  }
+}
+
 function wrangler(args,operation) {
   const env={...process.env,CLOUDFLARE_ACCOUNT_ID:account};
   // Builds authenticates its runner with a user token. Only the dedicated
@@ -78,12 +97,8 @@ async function publishChanges() {
   await mkdir(privateRoot,{recursive:true});
   const credential=await publisherCredential();
   if(typeof credential!=='string'||credential.length<32)throw Error('Verified publisher access required');
-  const get=async (path,body)=>{
-    const r=await fetch(importer+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
-      headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(60_000)});
-    if(!r.ok)throw Error('Publisher status '+path+' returned HTTP '+r.status);
-    return r.json();
-  };
+  const get=(path,body)=>readPublisherStatus(importer+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
+    headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'}});
   async function capture() {
     const state=await get('/public-library/source');
     const source=librarySource(state);
