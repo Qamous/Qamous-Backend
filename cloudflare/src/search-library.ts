@@ -135,3 +135,26 @@ export async function librarySuggestions(read:Read,query:string) {
   const ids=await indexedSearchIds(read,'sg',query);
   return ids?readRows(read,ids.slice(0,10),'suggestions',1000):undefined;
 }
+
+const questionWords = new Set('what whats does do is a an the mean means meaning of in arabic how say you كلمة كلمه ما معنى معني يعني ايه إيه شو شنو ماذا تعني في بالعربي ya3ni eh'.split(' ').map(normalize));
+
+export async function libraryChatContext(read: Read, query: string) {
+  const words = normalize(query).match(/[\p{L}\p{N}]+/gu) || [];
+  const phrase = words.join(' ');
+  const terms = [...new Set([phrase, ...words.filter(word => !questionWords.has(word))])]
+    .filter(term => term.length > 0 && term.length <= 200).slice(0, 4);
+  if (!terms.length) return;
+  // One release, at most four index lookups and twenty definition cards.
+  // The caller checks the shared search revision after all asset reads.
+  const matches = await Promise.all(terms.map(term => indexedSearchIds(read, 'kw', term, undefined, 0, 5)));
+  if (matches.some(ids => ids === undefined)) return;
+  const ids = [...new Set(matches.flatMap(group => group || []))];
+  const cards = await loadLibraryCards(ids, read);
+  if (!cards || cards.some(card => typeof card.definition !== 'string' || !Array.isArray(card.sourceCredits))) return;
+  const exact = cards.filter(card => [
+    card.arabicWord, card.francoArabicWord,
+    ...(Array.isArray(card.arabicSpellings) ? card.arabicSpellings : []),
+    ...(Array.isArray(card.francoSpellings) ? card.francoSpellings : []),
+  ].some(form => typeof form === 'string' && terms.includes(normalize(form))));
+  return {exact: exact.length > 0, rows: (exact.length ? exact : cards).slice(0, 6)};
+}

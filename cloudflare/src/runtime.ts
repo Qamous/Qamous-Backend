@@ -9,7 +9,9 @@ import { digest, type AppBindings } from './security';
 import { claimBudget, claimBudgetSet, chatbotBudgetClaims, chatbotLimitResponse, type ChatbotCaller } from './budget';
 import { attachProvenance } from './provenance';
 import { chatbotReply } from './chatbot';
-import { guardD1,READ_BUDGET_OBJECT } from './read-budget';
+import { guardD1,READ_BUDGET_OBJECT,ReadBudgetError } from './read-budget';
+import { withPublicLibrary } from './public-library';
+import { libraryChatContext } from './search-library';
 import {publicMutationBarrier} from './public-cache';
 import {resolvePublicMutationScope} from './public-mutation-scope';
 
@@ -133,7 +135,6 @@ export class QamousRuntime extends DurableObject<AppBindings> {
     return operation;
   }
   async rag(query:string,language:'arabic'|'franco-arabic',caller:ChatbotCaller) {
-    const db=guardD1(this.env.DB,this.env,{route:'runtime:rag',tier:'public'});
     if(this.env.ENABLE_AI!=='true'||!this.env.AI) return {error:'AI is temporarily unavailable.',status:503};
     const day=new Date().toISOString().slice(0,10),globalLimit=Math.min(50,Number(this.env.AI_DAILY_LIMIT)||50);
     const claims=chatbotBudgetClaims(day,globalLimit,caller);
@@ -144,6 +145,20 @@ export class QamousRuntime extends DurableObject<AppBindings> {
     if(!await this.auxiliary(claims.length*4))return {error:'The free daily service allowance is temporarily unavailable. Please try again tomorrow.',status:429};
     const blocked=this.ctx.storage.transactionSync(()=>claimBudgetSet(this.ctx.storage.sql,claims));
     if(blocked) return chatbotLimitResponse(blocked,day,caller);
+    const published = await withPublicLibrary(this.env, 'explore:search', read => libraryChatContext(read, query));
+    if (published?.exact) return chatbotReply(this.env.AI, query, language, published.rows);
+    const db=guardD1(this.env.DB,this.env,{route:'runtime:rag',tier:'public'});
+    let rows;
+    try {
+      rows = await this.liveChatContext(db, query);
+    } catch (error) {
+      if (!published || !(error instanceof ReadBudgetError)) throw error;
+      rows = published.rows;
+    }
+    return chatbotReply(this.env.AI, query, language, rows);
+  }
+
+  private async liveChatContext(db:D1Database, query:string) {
     const tokens=normalize(query).match(/[\p{L}\p{N}]+/gu)||[];
     const match=tokens.filter(t=>[...t].length>=3).slice(0,8).map(t=>'"'+t.replaceAll('"','""')+'"').join(' OR ');
     const base='SELECT d.*,w.arabicWord,w.francoArabicWord FROM public_definitions d JOIN words w ON w.id=d.wordId WHERE w.reportCount<=5 AND d.reportCount<=5';
@@ -162,8 +177,7 @@ export class QamousRuntime extends DurableObject<AppBindings> {
         selected=[...selected.filter(r=>ranked.find(v=>v.row.id===r.id)!.score>0),...related].filter((r,i,a)=>a.findIndex(x=>x.id===r.id)===i).slice(0,10);
       }
     } catch { /* Keyword context remains available when the embedding quota is exhausted. */ }
-    const credited=await attachProvenance(db,selected);
-    return chatbotReply(this.env.AI,query,language,credited);
+    return attachProvenance(db,selected);
   }
   async syncEmbeddings(max=5) {
     const db=guardD1(this.env.DB,this.env,{route:'runtime:embeddings',tier:'import'});

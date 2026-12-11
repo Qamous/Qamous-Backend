@@ -10,6 +10,7 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
   const bundle = await build({
     stdin: {resolveDir: root, loader: 'ts', contents: `
       import api, {QamousRuntime, QamousReadBudget, QamousPublicCache} from './src/index.ts';
+      import {READ_BUDGET_OBJECT} from './src/read-budget.ts';
       export {QamousReadBudget, QamousPublicCache};
       export class TestRuntime extends QamousRuntime {
         constructor(ctx, env) {
@@ -23,6 +24,12 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
         }
       }
       export default {async fetch(request, env, ctx) {
+        if (new URL(request.url).pathname === '/test/exhaust-reads') {
+          const observedAt = new Date().toISOString();
+          return Response.json(await env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).reconcile({
+            day: observedAt.slice(0, 10), rowsRead: 4_900_000, observedAt,
+          }));
+        }
         if (new URL(request.url).pathname === '/test/sync') {
           return Response.json(await env.RUNTIME.getByName('qamous-v1:daily-budgets').syncEmbeddings(10));
         }
@@ -33,6 +40,12 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
     external: ['cloudflare:workers', 'cloudflare:sockets'],
   });
   const day = new Date().toISOString().slice(0, 10);
+  let published = false;
+  const tree = {}, index = {};
+  for (const term of ['ma3lish', 'forgive']) {
+    for (let i = 1; i <= term.length; i++) tree['~' + term.slice(0, i)] = 1;
+    index['~' + term] = [[41], [41], [41]];
+  }
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-10-16',
     compatibilityFlags: ['nodejs_compat'], d1Databases: ['DB'],
@@ -49,6 +62,18 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
       PUBLIC_CACHE_WRITE_BOOTSTRAP_DAY: day, PUBLIC_CACHE_WRITE_BOOTSTRAP_ROWS: '0',
       AUXILIARY_WRITE_BOOTSTRAP_DAY: day, AUXILIARY_WRITE_BOOTSTRAP_ROWS: '0',
     },
+    serviceBindings: {PUBLIC_LIBRARY: request => {
+      if (!published) return new Response(null, {status: 404});
+      const file = new URL(request.url).pathname.split('/').at(-1);
+      if (file === 'manifest.json') return Response.json({schema: 1, id: '1234567890abcdef12345678', revision: 1});
+      if (file.startsWith('kw-tree-')) return Response.json(tree);
+      if (file.startsWith('kw-index-')) return Response.json(index);
+      if (file === 'cards-0.json') return Response.json({41: {
+        definitionId: 41, wordId: 42, arabicWord: 'معلش', francoArabicWord: 'Ma3lish',
+        definition: 'forgive me', sourceCredits: [], sourceExamples: [],
+      }});
+      return new Response(null, {status: 404});
+    }},
     outboundService: request => {
       assert.equal(request.url, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
       return Response.json({success: true, action: 'rag', hostname: 'test.invalid'});
@@ -67,8 +92,8 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
     await db.prepare("INSERT INTO words(id,userId,arabicWord,searchText,createdAt) VALUES(?,1,?,?,'2026-01-01')").bind(id, word, word).run();
     await db.prepare('INSERT INTO definitions(id,wordId,userId,definition,isArabic) VALUES(?,?,1,?,1)').bind(id, id, definition).run();
   }
-  const ask = query => mf.dispatchFetch('https://test.invalid/rag', {
-    method: 'POST', headers: {'Content-Type': 'application/json', Origin: 'https://test.invalid'},
+  const ask = (query, address = '192.0.2.1') => mf.dispatchFetch('https://test.invalid/rag', {
+    method: 'POST', headers: {'Content-Type': 'application/json', Origin: 'https://test.invalid', 'CF-Connecting-IP': address},
     body: JSON.stringify({query, turnstileToken: 'local-test-token', preferredLanguage: 'franco-arabic'}),
   });
   const normal = await ask('دلوقتي');
@@ -88,4 +113,19 @@ test('chat uses local dictionary retrieval and preserves guest limits, and embed
   assert.equal((await sync()).updated, 1);
   assert.equal((await sync()).updated, 0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM embeddings').first('n'), 3);
+
+  published = true;
+  const full = await (await mf.dispatchFetch('https://test.invalid/test/exhaust-reads')).json();
+  assert.ok(full.usage.charged >= 4_900_000);
+  for (const query of ['What does ma3lish mean?', 'forgive']) {
+    const result = await ask(query, '192.0.2.2');
+    assert.equal(result.status, 200, await result.clone().text());
+    const reply = await result.json();
+    assert.equal(reply.answerMode, 'generated');
+    assert.deepEqual(reply.sources, ['https://qamous.org/word/42']);
+    assert.match(reply.response, /forgive me/);
+  }
+  published = false;
+  const missing = await ask('ma3lish', '192.0.2.3');
+  assert.equal(missing.status, 503, 'missing assets cannot supply definitions when live SQL is closed');
 });

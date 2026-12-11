@@ -67,7 +67,17 @@ export function importLedgerCapacity(status,now=new Date(),operations=3) {
     ||![usage.charged,usage.ledgerRows,tiers.public,tiers.import,tiers.essential,tiers.unknown,policy.ledgerRowsPerOperation,policy.ledgerTotalRows,policy.ledgerPublicRows,policy.ledgerImportRows,policy.importStopRows].every(n=>Number.isSafeInteger(n)&&n>=0))return {allowed:false,reason:'coordinator_unavailable',retryAfter:60};
   const retryAfter=Math.max(60,Math.ceil((Date.parse(day+'T00:00:00Z')+86400000-now.getTime())/1000));
   if(usage.tripped)return {allowed:false,reason:'cost_circuit_open',retryAfter};
-  const remainingLedgerRows=Math.min(policy.ledgerTotalRows-usage.ledgerRows,policy.ledgerPublicRows-tiers.public-tiers.import-tiers.unknown,policy.ledgerImportRows-tiers.import-tiers.unknown);
+  // The live ledger reports the capacity available to ordinary public and import
+  // work after protecting interactive reads and essential accounts. Older
+  // coordinators reported only their fixed split. Final admission stays atomic.
+  const storage = status.storageBudget;
+  if (storage !== undefined && (!Number.isSafeInteger(storage?.publicRowsAvailable) || storage.publicRowsAvailable < 0)) {
+    return {allowed:false,reason:'coordinator_unavailable',retryAfter:60};
+  }
+  const shared = storage === undefined
+    ? Math.min(policy.ledgerTotalRows-usage.ledgerRows, policy.ledgerPublicRows-tiers.public-tiers.import-tiers.unknown)
+    : storage.publicRowsAvailable;
+  const remainingLedgerRows = Math.min(shared, policy.ledgerImportRows-tiers.import-tiers.unknown);
   const requiredLedgerRows=operations*policy.ledgerRowsPerOperation;
   if(remainingLedgerRows<requiredLedgerRows)return {allowed:false,reason:'do_storage_budget',retryAfter,remainingLedgerRows,requiredLedgerRows};
   // The batch contract remains 200k until a full staged-packet rehearsal proves
