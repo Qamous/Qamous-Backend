@@ -47,9 +47,23 @@ export async function downloadExport(request,output) {
 }
 
 function wrangler(args,operation) {
-  const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account}});
-  // D1 export can print a signed download URL. Neither subprocess's raw output belongs in automation logs.
-  if(result.status!==0)throw Error(operation+' failed (Wrangler exit '+result.status+')');
+  const env={...process.env,CLOUDFLARE_ACCOUNT_ID:account};
+  // Builds authenticates its runner with a user token. Only the dedicated
+  // single-Worker account token authorizes an actual hosted deployment.
+  if(env.WORKERS_CI){
+    if(!env.QAMOUS_ASSET_PUBLISH_TOKEN)throw Error('Missing private library deployment token');
+    env.CLOUDFLARE_API_TOKEN=env.QAMOUS_ASSET_PUBLISH_TOKEN;
+  }
+  delete env.QAMOUS_LIBRARY_READ_KEY;
+  delete env.QAMOUS_ASSET_PUBLISH_TOKEN;
+  const result=spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,env});
+  if(result.status!==0){
+    const output=String(result.stderr)+String(result.stdout);
+    const endpoint=output.match(/Cloudflare API \((\/accounts\/[a-z0-9_/-]+)\)/i)?.[1];
+    const code=output.match(/\[code:\s*(\d+)\]/i)?.[1];
+    // Only allow-list the provider path and numeric code in hosted logs.
+    throw Error(operation+' failed (Wrangler exit '+result.status+(endpoint?', '+endpoint:'')+(code?', Cloudflare '+code:'')+')');
+  }
   return result.stdout;
 }
 
@@ -96,15 +110,18 @@ async function publishChanges() {
   try {
     const sql=join(work,'source.sql'),metadata=join(work,'source.json'),output=join(work,'assets');
     const start=new Date().toISOString();
+    console.log('Exporting the verified dictionary source');
     await downloadExport(get,sql);
     const after=await capture();
     if(!sameLibrarySource(before,after))throw Error('Content changed during export; retry at next check');
     const sha256=await fileSha256(sql);
     await writeFile(metadata,JSON.stringify({source:before,before:before.revision,after:after.revision,start,end:new Date().toISOString(),databaseId:database,sha256}));
+    console.log('Generating and auditing public dictionary files');
     const manifest=await buildLibrary(sql,metadata,output);
     const [current,latestSource]=await Promise.all([liveVersion(),capture()]);
     if(current.id!==deployed.id||!sameLibrarySource(before,latestSource))throw Error('Publication or dictionary changed during build; retry at next check');
     await mkdir(join(privateRoot,'library-assets'),{recursive:true});
+    console.log('Publishing '+manifest.files+' verified files to the private library');
     wrangler(['deploy','--config',configPath,'--assets',output],'Library publication');
     let confirmed=false;
     for(let attempt=0;attempt<6&&!confirmed;attempt++){
