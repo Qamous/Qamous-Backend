@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {resolvePublicData,publicItems,exploreCacheKey} from '../src/public-data.ts';
 import {validatePublicSeed} from '../src/public-cache-keys.ts';
+import {librarySource,publisherFormat} from '../src/library-source.ts';
 
 function localReader(db) {
   return {
@@ -25,6 +26,8 @@ function localReader(db) {
 export async function buildLibrary(sqlFile,metadataFile,output) {
   const meta=JSON.parse(await readFile(metadataFile,'utf8'));
   const revision=meta.before;
+  const source=librarySource(meta.source);
+  if(meta.source!==undefined&&source?.revision!==revision)throw Error('Publication source must match the verified export revision');
   if(!Number.isSafeInteger(revision)||revision<1||revision!==meta.after||meta.databaseId!=='d0587244-4f3d-4209-b246-55cefbce7555')
     throw Error('A revision-fenced Qamous export is required');
   const bytes=await readFile(sqlFile);
@@ -115,7 +118,7 @@ export async function buildLibrary(sqlFile,metadataFile,output) {
     await buildSearchLibrary(db,write);
     const {buildExtraLibrary}=await import('./build-extra-library.mjs');
     await buildExtraLibrary(db,write);
-    const manifest={schema:1,id,revision,cardBucketSize,exportedAt:meta.end,words:aliases,definitions:visible.length,files};
+    const manifest={schema:1,id,revision,...(source?{source,publisherFormat}:{}),cardBucketSize,exportedAt:meta.end,words:aliases,definitions:visible.length,files};
     await writeFile(join(output,'manifest.json'),JSON.stringify(manifest));
     return manifest;
   } finally {db.close();}

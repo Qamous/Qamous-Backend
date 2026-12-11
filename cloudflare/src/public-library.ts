@@ -1,11 +1,12 @@
 import {buildFeedIndex,indexedFeedPrefix,sampleFeedIndex} from './feed-prefix.ts';
 import type {FeedCandidate} from './feed.ts';
+import {librarySource, type LibrarySource} from './library-source.ts';
 import {withWord,type Row} from './data.ts';
 import {publicItemIds,PUBLIC_CACHE_REVISION} from './public-cache-keys.ts';
 
 type AssetBinding={fetch(input:Request|string):Promise<Response>};
 type LibraryEnvironment=Pick<Env,'PUBLIC_CACHE'>&{PUBLIC_LIBRARY?:AssetBinding};
-type Manifest={schema:number;id:string;revision:number;cardBucketSize?:number};
+type Manifest={schema:number;id:string;revision:number;cardBucketSize?:number;publisherFormat?:number;source?:LibrarySource};
 type Reader=((name:string)=>Promise<unknown>)&{cardBucketSize?:number};
 const feedShards=new WeakMap<AssetBinding,{id:string;values:Map<string,unknown>}>();
 const manifests=new WeakMap<AssetBinding,{until:number;value:Promise<Manifest|undefined>}>();
@@ -32,7 +33,10 @@ async function manifest(binding:AssetBinding,fresh=false):Promise<Manifest|undef
 
 export async function libraryVersion(env:LibraryEnvironment) {
   const release=env.PUBLIC_LIBRARY&&await manifest(env.PUBLIC_LIBRARY,true);
-  return release&&{id:release.id,revision:release.revision};
+  if(!release)return;
+  const source=librarySource(release.source);
+  return {id:release.id,revision:release.revision,...(source?.revision===release.revision&&Number.isSafeInteger(release.publisherFormat)
+    ? {publisherFormat:release.publisherFormat,source} : {})};
 }
 
 function reader(binding:AssetBinding,release:Manifest):Reader {
