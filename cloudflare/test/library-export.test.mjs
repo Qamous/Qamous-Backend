@@ -25,7 +25,7 @@ test('private builder credential scopes, fixed D1 export and billing under a pau
   `,resolveDir:fileURLToPath(new URL('..',import.meta.url)),loader:'ts'},external:['cloudflare:workers'],bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'});
   const builder='local-builder-key',admin='local-admin-key',native='00000001-00000002-00004e2f-0a83ea2fceebc654de0640c422be4653';
   const download='https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d1/export.sql?X-Amz-Signature=fixture';
-  const calls=[];let billingOk=true,asset=download;
+  const calls=[];let billingOk=true,asset=download,reply;
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:app.outputFiles[0].text,compatibilityDate:'2026-10-16',compatibilityFlags:['nodejs_compat'],
     bindings:{LIBRARY_BUILD_READ_KEY:builder,LIBRARY_EXPORT_TOKEN:'native-export-test-token',CLOUDFLARE_READ_TOKEN:'billing-test-token',IMPORT_ADMIN_TOKEN:admin,FREE_PLAN_BASELINE:'{}',PUBLIC_READ_ONLY:'true',CHECKPOINT:checkpoint},
     outboundService:async req=>{
@@ -39,6 +39,7 @@ test('private builder credential scopes, fixed D1 export and billing under a pau
       const data=await req.json();
       assert.equal(data.output_format,'polling');
       assert.deepEqual(data.dump_options.tables,['words','definitions','word_spellings','contribution_submissions','dictionary_cards','dictionary_card_totals','public_card_payloads','public_feed_candidates','definition_provenance','definition_examples','import_change_templates','import_records','import_sources','import_pronunciations','users','countries','posts','seo_sitemap_buckets']);
+      if(reply)return Response.json(reply.body,{status:reply.status});
       if(!data.current_bookmark)return Response.json({success:true,result:{type:'export',success:true,status:'active',at_bookmark:native}},{status:202});
       assert.equal(data.current_bookmark,native);
       return Response.json({success:true,result:{type:'export',success:true,status:'complete',result:{signed_url:asset,filename:'private.sql'},messages:['provider-private']}});
@@ -71,6 +72,25 @@ test('private builder credential scopes, fixed D1 export and billing under a pau
   const completed=await call('/public-library/export','POST',builder,{bookmark});
   assert.equal(completed.status,200);assert.deepEqual(await completed.json(),{url:download});
   assert.equal(calls.length,3);
+  // D1 may omit redundant job fields or keep the original polling bookmark.
+  for(const job of [{status:'complete',result:{signed_url:download}},{result:{signed_url:download}}]){
+    reply={status:200,body:{success:true,result:job}};
+    assert.deepEqual(await (await call('/public-library/export','POST',builder,{bookmark})).json(),{url:download});
+  }
+  reply={status:202,body:{success:true,result:{}}};
+  assert.deepEqual(await (await call('/public-library/export','POST',builder,{bookmark})).json(),{bookmark});
+  for(const bad of [
+    {status:503,body:{success:false,errors:[{code:7003,message:'private provider text'}]}},
+    {status:200,body:{success:true,result:{status:'error',result:{signed_url:download}}}},
+    {status:200,body:{success:true,result:{type:'import',status:'complete',result:{signed_url:download}}}},
+    {status:200,body:{success:false,result:{status:'complete',result:{signed_url:download}}}},
+  ]){
+    reply=bad;
+    const failed=await call('/public-library/export','POST',builder,{bookmark});
+    assert.equal(failed.status,503);
+    assert.deepEqual(await failed.json(),{error:'Publication source temporarily unavailable'});
+  }
+  reply=undefined;
   for(const invalid of ['http://abc.r2.cloudflarestorage.com/x?X-Amz-Signature=t','https://r2.cloudflarestorage.com.other.invalid/a','https://user:pass@abc.r2.cloudflarestorage.com/a?X-Amz-Signature=t','https://abc.r2.cloudflarestorage.com/a']){
     asset=invalid;
     const result=await call('/public-library/export','POST',builder,{bookmark});

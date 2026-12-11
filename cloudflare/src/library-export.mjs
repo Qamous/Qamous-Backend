@@ -66,15 +66,39 @@ export async function libraryExport(env,input,fetcher=fetch){
   if(!env.LIBRARY_EXPORT_TOKEN)throw Error('Export unavailable');
   const key=await crypto.subtle.importKey('raw',encoder.encode(env.LIBRARY_EXPORT_TOKEN),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
   const poll='bookmark' in input?await openTicket(key,input.bookmark):undefined;
-  if(!poll)await libraryBilling(env,fetcher);
-  const result=await fetcher(endpoint,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(30_000),
-    headers:{Authorization:'Bearer '+env.LIBRARY_EXPORT_TOKEN,'Content-Type':'application/json'},
-    body:JSON.stringify({output_format:'polling',dump_options:{tables},current_bookmark:poll?.bookmark})});
-  if(!result.ok){await result.body?.cancel();throw Error('Export unavailable');}
-  const body=await result.json(),job=body?.result;
-  if(body?.success!==true||body.errors?.length||job?.success!==true||job.type!=='export')throw Error('Export unavailable');
-  if(job.status==='complete')return {url:downloadUrl(job.result?.signed_url)};
-  if(job.status==='active'&&validBookmark(job.at_bookmark))
-    return {bookmark:await signedTicket(key,poll?.expires??Date.now()+ticketLife,job.at_bookmark)};
-  throw Error('Export unavailable');
+  function fail(stage,http,code){
+    // The provider's messages, payload, and signed URL may contain secrets.
+    // Emit only fixed stage names and numeric response/error codes.
+    console.warn(JSON.stringify({event:'library_export_failure',operation:poll?'poll':'start',stage,
+      http:Number.isInteger(http)&&http>=100&&http<=599?http:undefined,
+      code:Number.isInteger(code)&&code>=1000&&code<=9999999?code:undefined}));
+    throw Error('Export unavailable');
+  }
+  if(!poll) {
+    try {await libraryBilling(env,fetcher);} catch {fail('billing');}
+  }
+  let result;
+  try {
+    result=await fetcher(endpoint,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(30_000),
+      headers:{Authorization:'Bearer '+env.LIBRARY_EXPORT_TOKEN,'Content-Type':'application/json'},
+      body:JSON.stringify({output_format:'polling',dump_options:{tables},current_bookmark:poll?.bookmark})});
+  }catch{fail('transport');}
+  const body=await result.json().catch(()=>undefined);
+  if(!result.ok)fail('http',result.status,body?.errors?.[0]?.code);
+  const job=body?.result;
+  if(body?.success!==true||body.errors?.length||!job)fail('envelope',result.status,body?.errors?.[0]?.code);
+  if(job.success===false||job.status==='error')fail('job',result.status);
+  // D1's inner success, type, status and bookmark fields are optional.
+  // Its successful outer envelope and fixed endpoint identify this operation.
+  if((job.success!==undefined&&job.success!==true)||(job.type!==undefined&&job.type!=='export'))fail('job_shape',result.status);
+  const status=job.status??(job.result?.signed_url?'complete':result.status===202?'active':undefined);
+  if(status==='complete') {
+    try {return {url:downloadUrl(job.result?.signed_url)};} catch {fail('download',result.status);}
+  }
+  if(status==='active'){
+    const bookmark=job.at_bookmark??poll?.bookmark;
+    if(validBookmark(bookmark))return {bookmark:await signedTicket(key,poll?.expires??Date.now()+ticketLife,bookmark)};
+    fail('bookmark',result.status);
+  }
+  fail('job_state',result.status);
 }
