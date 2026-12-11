@@ -1,6 +1,8 @@
 import type { Hono, Context } from 'hono';
 import { stream } from 'hono/streaming';
 import { ApiError, positiveId, type Row, withWord } from './data.ts';
+import {withPublicLibrary} from './public-library.ts';
+import {libraryImportProfile} from './extra-library.ts';
 import { ReadBudgetError } from './read-budget.ts';
 import type { AppContext } from './security';
 import { formatImportedDefinition,formatImportedExample } from './definition-display.mjs';
@@ -225,6 +227,8 @@ export function registerProvenanceRoutes(app: Hono<AppContext>,cached?:(c:Contex
     return c.json((await attachProvenance(c.env.DB, [row]))[0]);
   });
   app.get('/contributors/:username', async c => {
+    const published=await withPublicLibrary(c.env,'explore:contributors',read=>libraryImportProfile(read,c.req.param('username')));
+    if(published!==undefined)return c.json(published);
     const row = await c.env.DB.prepare('SELECT u.id,u.username,u.createdAt,u.accountKind,' +
       'COUNT(DISTINCT p.definitionId) AS importedDefinitions ' +
       'FROM users u LEFT JOIN import_records r ON r.importerUserId=u.id ' +

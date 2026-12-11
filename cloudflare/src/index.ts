@@ -11,6 +11,7 @@ import { validateWriteRequest, requireJson } from './request-policy';
 import { exploreQuery } from './explore';
 import {keywordSearchPage,keywordResults} from './keyword-search';
 import {withPublicLibrary} from './public-library';
+import {libraryLucky,libraryWordInfo} from './extra-library';
 import {libraryKeywordPage,librarySuggestions} from './search-library';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
@@ -345,7 +346,10 @@ app.get('/word/:id/seo',async c=>{
   return c.json(attached.map(row=>({...row,word:{...row.word as Row,id}})));
 });
 app.get('/word/:id',async c=>{
-  const row=await c.env.DB.prepare(`SELECT w.*,${spellingColumns()} FROM words w WHERE w.id=?`).bind(positiveId(c.req.param('id'))).first();
+  const id=positiveId(c.req.param('id'));
+  const published=await withPublicLibrary(c.env,'word:'+id,read=>libraryWordInfo(read,id));
+  if(published!==undefined)return c.json(published);
+  const row=await c.env.DB.prepare(`SELECT w.*,${spellingColumns()} FROM words w WHERE w.id=?`).bind(id).first();
   if(!row) throw new ApiError(404,'Word not found');return c.json(withoutSearch(withSpellings(row)));
 });
 app.post('/word',async c=>{
@@ -387,6 +391,10 @@ app.get('/definitions/most-liked',async c=>{
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(query.resultsSql).bind(user,user,user,limit,(page-1)*limit).all()).results.map(withSpellings)));
 });
 app.get('/definitions/random-matching',async c=>{
+  if(!c.get('user')){
+    const published=await withPublicLibrary(c.env,'explore:lucky',libraryLucky);
+    if(published!==undefined)return c.json(published);
+  }
   const word=await c.env.DB.prepare('SELECT wordId FROM public_definitions GROUP BY wordId HAVING SUM(isArabic=1)>0 AND SUM(isArabic=0)>0 ORDER BY random() LIMIT 1').first<{wordId:number}>();
   if(!word) return c.json([]);const user=c.get('user')?.id||0;
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(rankedSql('AND d.wordId=?')).bind(user,user,user,word.wordId).all()).results.map(withSpellings)));

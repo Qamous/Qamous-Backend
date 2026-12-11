@@ -84,6 +84,11 @@ const searchFields=['wordId','definitionId','definition','likeCount','dislikeCou
   'wordReportCount','isLiked','isDisliked','isReported','example','arabicExample','arabicWord','francoArabicWord','arabicSpellings','francoSpellings',
   'canonicalWordId','meaningForms','definitionLanguages','dialect','originalDefinition','sourceDefinitionMarkers','sourceCredits','sourceExamples','sourcePronunciations'];
 
+export function rankedLibraryCard(card:Row) {
+  return {...Object.fromEntries(searchFields.filter(field=>Object.hasOwn(card,field)).map(field=>[field,card[field]])),
+    definitionReportCount:card.reportCount};
+}
+
 export async function libraryKeywordPage(read:Read,query:string,page:Page|null) {
   const ids=await indexedSearchIds(read,'kw',query,page?.language,page?(page.page-1)*page.limit:0,page?page.limit+1:Infinity);
   if(!ids)return undefined;
@@ -91,8 +96,7 @@ export async function libraryKeywordPage(read:Read,query:string,page:Page|null) 
   if(!page&&ids.length>100)return undefined;
   const cards=await loadLibraryCards(page?ids.slice(0,page.limit):ids,read);
   if(!cards)return undefined;
-  const results=cards.map(card=>({...Object.fromEntries(searchFields.filter(field=>Object.hasOwn(card,field)).map(field=>[field,card[field]])),
-    definitionReportCount:card.reportCount}));
+  const results=cards.map(rankedLibraryCard);
   return page?{results,...page,hasMore:ids.length>page.limit}:results;
 }
 
