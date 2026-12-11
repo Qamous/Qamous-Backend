@@ -13,6 +13,25 @@ Production API: https://api.qamous.org. Public website: https://qamous.org.
 
 See SECURITY.md for runtime protections and the edge policy.
 
+## Chat on Workers Free
+
+The chatbot runs Gemma 4 26B A4B IT on the existing Workers AI binding.
+It shares the account's daily allowance with BGE-M3, the multilingual model
+used for retrieval. Each of the 50 admitted chats can make one generation
+request with up to 12,000 UTF-8 bytes of message content and 512 output tokens.
+Reasoning is disabled. A failed or empty completion returns the retrieved
+definitions with their original links and credits. An empty result skips
+generation. Guest, member and verification limits apply to both answer modes.
+
+Background indexing admits 100 batches per UTC day, each with up to 10 changed
+member entries and 18,000 UTF-8 bytes in total. Remaining entries can be
+processed on a subsequent batch. At the December 2026 model rates, even
+budgeting one input token per byte gives roughly 8,500 neurons per day across
+generation, query embeddings and background embeddings, including room for
+message framing. This is an estimate for these Qamous calls. Cloudflare enforces
+the account-wide 10,000-neuron Free limit and resets it at midnight UTC.
+[Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+
 ## Daily storage allocation
 
 The read ledger and public cache share their existing 84,000-row write partition.
