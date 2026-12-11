@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {withPublicLibrary,publishedResources,publishedFeedPrefix} from '../src/public-library.ts';
 import {checkLibraryConfig} from '../scripts/refresh-public-library.mjs';
+import {libraryLucky} from '../src/extra-library.ts';
 import {readFile} from 'node:fs/promises';
 const release='1234567890abcdef12345678';
 function fixture({version=2,revision=4,pending=false}={}){
@@ -10,6 +11,7 @@ function fixture({version=2,revision=4,pending=false}={}){
   const PUBLIC_LIBRARY={fetch:async url=>{
     const path=new URL(url).pathname;reads.push(path);
     if(path==='/manifest.json')return Response.json({schema:1,id:release,revision:4});
+    if(path==='/'+release+'/lucky-choices.json')return Response.json([[3]]);
     if(path==='/'+release+'/words-0.json')return Response.json({7:{canonicalWordId:7,ids:[3]}});
     if(path==='/'+release+'/cards-0.json')return Response.json({3:{id:3,wordId:7,definitionId:3,arabicWord:'اختبار',definition:'A test',isArabic:1}});
     return new Response(null,{status:404});
@@ -19,6 +21,13 @@ function fixture({version=2,revision=4,pending=false}={}){
   }})};
   return {env:{PUBLIC_LIBRARY,PUBLIC_CACHE},reads,checks:()=>checks};
 }
+
+test('Feeling Lucky chooses a real published word through the revision-checked reader',async()=>{
+  const f=fixture();
+  const rows=await withPublicLibrary(f.env,'explore:lucky',libraryLucky);
+  assert.equal(rows[0].definition,'A test');
+  assert.equal(f.checks(),1);
+});
 
 test('published word and cards are served under a single current scoped check',async()=>{
   const f=fixture();

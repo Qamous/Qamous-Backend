@@ -414,10 +414,8 @@ app.get('/definitions/most-liked',async c=>{
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(query.resultsSql).bind(user,user,user,limit,(page-1)*limit).all()).results.map(withSpellings)));
 });
 app.get('/definitions/random-matching',async c=>{
-  if(!c.get('user')){
-    const published=await withPublicLibrary(c.env,'explore:lucky',libraryLucky);
-    if(published!==undefined)return c.json(published);
-  }
+  const published=await withPublicLibrary(c.env,'explore:lucky',libraryLucky);
+  if(published!==undefined)return c.json(await publicReactions(c,published));
   const word=await c.env.DB.prepare('SELECT wordId FROM public_definitions GROUP BY wordId HAVING SUM(isArabic=1)>0 AND SUM(isArabic=0)>0 ORDER BY random() LIMIT 1').first<{wordId:number}>();
   if(!word) return c.json([]);const user=c.get('user')?.id||0;
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(rankedSql('AND d.wordId=?')).bind(user,user,user,word.wordId).all()).results.map(withSpellings)));
