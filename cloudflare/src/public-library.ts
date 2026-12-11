@@ -125,7 +125,7 @@ async function checkedLibrary<T>(env:LibraryEnvironment,keys:string[],load:(read
 }
 
 export function withPublicLibrary<T>(env:LibraryEnvironment,key:string,load:(read:Reader)=>Promise<T|undefined>){
-  return checkedLibrary(env,[key],load);
+  return checkedLibrary(env,[key],read=>load(read));
 }
 
 export function publishedResources<T>(env:LibraryEnvironment,keys:string[]){
