@@ -10,7 +10,8 @@ import { storePreparedCards } from './public-card-payloads.ts';
 import { PUBLIC_CACHE_CONTENT_V2 as CONTENT, PUBLIC_CACHE_REVISION as REVISION, validPublicCacheKey, validatePublicSeed } from './public-cache-keys.ts';
 import {publicFreshMs,PUBLIC_STALE_MS as STALE_MS} from './public-cache-policy.ts';
 import {PublicCacheLoadGate} from './public-cache-load-gate.ts';
-import {publishedResources} from './public-library.ts';
+import {publishedResources,publishedFeedPrefix} from './public-library.ts';
+import {buildFeedIndex,MAX_PREFIX,sampleFeedIndex,type FeedIndex,type FeedPrefix} from './feed-prefix.ts';
 
 // Only the exact current scoped revision is eligible. A quota outage may last
 // through a reset; unchanged, unwithdrawn content remains browsable meanwhile.
@@ -24,6 +25,10 @@ export class QamousPublicCache extends DurableObject<Env> {
   private caches=new Map<string,PublicCacheState>();
   private loads=new Map<string,Promise<PublicValue>>();
   private loadGate=new PublicCacheLoadGate();
+  // Two language indexes retain IDs and weights only. Revision checks bracket
+  // every RPC. The short hot window also avoids reparsing a large feed after
+  // unrelated word pages evict it from the general content cache.
+  private feedIndexes=new Map<string,{revision:number;until:number;index:FeedIndex}>();
   private cacheSizes=new Map<string,number>();
   private cacheBytes=0;
   private freshMetadata=new Map<string,PublicCacheFreshness>();
@@ -106,6 +111,21 @@ export class QamousPublicCache extends DurableObject<Env> {
     }).finally(()=>{this.loads.delete(identity);});
     this.loads.set(identity,work);return work;
   }
+  async feedPrefix(key:string,revision:number,limit:number):Promise<PublicReply> {
+    if(!/^feed:[01]$/.test(key)||!Number.isInteger(limit)||limit<1||limit>MAX_PREFIX)return {ok:false,status:400,message:'Invalid feed sample'};
+    const saved=this.feedIndexes.get(key);
+    let index:FeedIndex;
+    if(saved?.revision===revision&&saved.until>Date.now())index=saved.index;
+    else {
+      const result=await this.get(key,revision);
+      if(!result.ok||result.payload.status!==200)return result;
+      index=buildFeedIndex(JSON.parse(result.payload.json));
+      // A stale copy may be near its final expiry. Only a confirmed fresh
+      // result can seed a hot window; stale requests recheck their record.
+      if(result.state!=='stale')this.feedIndexes.set(key,{revision,until:Date.now()+60_000,index});
+    }
+    return {ok:true,state:'sample',payload:{status:200,json:JSON.stringify(sampleFeedIndex(index,limit))}};
+  }
   async get(key: string,revision: number): Promise<PublicReply> {
     if(!validPublicCacheKey(key) || !Number.isSafeInteger(revision) || revision<1) return {ok:false,status:400,message:'Invalid public cache request'};
     try {
@@ -128,6 +148,18 @@ export async function publicDataMany<T>(env: Pick<Env,'PUBLIC_CACHE'>,keys: stri
   if(!keys.length) return [];
   const published=await publishedResources<T>(env,keys);
   if(published)return published;
+  const cache=env.PUBLIC_CACHE.getByName(CONTENT);
+  return currentPublicData<T>(env,keys,(key,version)=>cache.get(key,version));
+}
+
+export async function publicFeedPrefix(env:Pick<Env,'PUBLIC_CACHE'>,language:number,limit:number):Promise<FeedPrefix> {
+  const published=await publishedFeedPrefix(env,language,limit);
+  if(published)return published;
+  const cache=env.PUBLIC_CACHE.getByName(CONTENT);
+  return (await currentPublicData<FeedPrefix>(env,['feed:'+language],(key,version)=>cache.feedPrefix(key,version,limit)))[0];
+}
+
+async function currentPublicData<T>(env:Pick<Env,'PUBLIC_CACHE'>,keys:string[],load:(key:string,version:number)=>Promise<PublicReply>):Promise<T[]> {
   // Check each resource before and after loading. An unrelated mutation may
   // advance the coordinator's clock without invalidating this response.
   const coordinator=env.PUBLIC_CACHE.getByName(REVISION);
@@ -136,7 +168,7 @@ export async function publicDataMany<T>(env: Pick<Env,'PUBLIC_CACHE'>,keys: stri
   catch {throw new ReadBudgetError('public_cache_coordination_unavailable',10);}
   if(before.pending.some(Boolean)) throw new ReadBudgetError('public_cache_mutation_pending',10);
   const values=await Promise.all(keys.map(async(key,index)=>{
-    const result=await env.PUBLIC_CACHE.getByName(CONTENT).get(key,before.versions[index]);
+    const result=await load(key,before.versions[index]);
     if(!result.ok) {
       if(result.budgetReason) throw new ReadBudgetError(result.budgetReason,result.retryAfter);
       throw new ApiError(result.status,result.message);

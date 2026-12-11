@@ -7,10 +7,12 @@ import {PUBLIC_CACHE_CONTENT_V2,PUBLIC_CACHE_REVISION,validatePublicSeed} from '
 import {IMPORT_MANIFEST,IMPORT_LIMITS,quotaRetryAt,nextImportDay} from './import-cloud-policy.mjs';
 import {guardD1} from './read-budget.ts';
 import {storePreparedCards} from './public-card-payloads.ts';
+import {libraryRoute,libraryBilling,libraryExport,librarySource,LibraryRequestError} from './library-export.mjs';
 import {fetchHostedFreeGuard} from '../scripts/hosted-free-guard.mjs';
 import {publicMutationBarrier,refreshPublicMutation,preparePublicMutation} from './public-cache.ts';
 import {resolvePublicMutationScope} from './public-mutation-scope.ts';
 import {correctSeedDefinitions,inspectSeedDefinitions} from './seed-definition-repair.ts';
+import {checkLibraryPublication,libraryCheckSlot} from './library-change-check.mjs';
 
 const encoder=new TextEncoder();
 const checksum=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(value)))).map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -49,6 +51,24 @@ export class QamousImportState extends DurableObject {
     this.storageReady=false;
   }
   async auxiliary(cost){try{return await this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).reserveAuxiliaryWrites(cost,'import');}catch{return false;}}
+  async libraryCheckpoint(){
+    if(!await this.initialize())return {};
+    const loaded=await this.objects.get(prefix(this.env)+'checkpoint.json');
+    if(!loaded)return {};
+    const state=JSON.parse(await loaded.text());
+    if(state.manifestHash!==IMPORT_MANIFEST||state.jobHash!==this.env.IMPORT_JOB_HASH)return {};
+    return {jobHash:state.jobHash,cursor:state.cursor,completedRecords:state.completedRecords,inFlight:Boolean(state.inFlight)};
+  }
+  async claimLibraryRefresh(slot){
+    if(libraryCheckSlot(slot)!==slot||!Number.isSafeInteger(slot))return false;
+    const key='last-library-hook-slot';
+    if((await this.ctx.storage.get(key))>=slot||!await this.auxiliary(2))return false;
+    return this.ctx.storage.transaction(async tx=>{
+      if((await tx.get(key))>=slot)return false;
+      await tx.put(key,slot);
+      return true;
+    });
+  }
   async initialize(write=false){
     if(this.storageReady)return true;
     const sql=this.ctx.storage.sql,tables=new Set(sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('import_objects','import_storage')").toArray().map(row=>row.name));
@@ -135,10 +155,11 @@ export class QamousImportState extends DurableObject {
   async recoverBaseline(expected){if(!await this.initialize())throw Error('Job manifest has not been staged');if(!await this.auxiliary(2))throw Error('The shared import storage allowance is unavailable');const baseline=JSON.parse(this.env.FREE_PLAN_BASELINE||'null');return recoverBaselineHalt({...this.env,IMPORTS:this.objects},expected,{billing:()=>fetchHostedFreeGuard(this.env.CLOUDFLARE_READ_TOKEN,baseline)});}
 }
 
-async function isAuthorized(request,env){
-  const supplied=request.headers.get('Authorization')?.replace(/^Bearer /,'')||'';
-  if(!env.IMPORT_ADMIN_TOKEN||supplied.length!==env.IMPORT_ADMIN_TOKEN.length)return false;
-  return crypto.subtle.timingSafeEqual(encoder.encode(supplied),encoder.encode(env.IMPORT_ADMIN_TOKEN));
+async function isAuthorized(request,token){
+  const supplied=request.headers.get('Authorization');
+  if(!token||!supplied?.startsWith('Bearer '))return false;
+  const [received,expected]=await Promise.all([supplied.slice(7),token].map(value=>crypto.subtle.digest('SHA-256',encoder.encode(value))));
+  return crypto.subtle.timingSafeEqual(received,expected);
 }
 const coordinator=env=>env.COORDINATOR.getByName(env.IMPORT_JOB_HASH);
 async function boundedJson(request,maxBytes) {
@@ -153,22 +174,46 @@ async function boundedJson(request,maxBytes) {
   return JSON.parse(new TextDecoder().decode(all));
 }
 export default {
-  async scheduled(controller,env,ctx){if(env.PUBLIC_READ_ONLY==='true')return;ctx.waitUntil(runScheduledImports(env,(e,origin)=>coordinator(e).tick(origin)));},
+  async scheduled(controller,env,ctx){
+    if(env.PUBLIC_READ_ONLY==='true')return;
+    const imports=runScheduledImports(env,(e,origin)=>coordinator(e).tick(origin));
+    ctx.waitUntil(imports);
+    if(!env.QAMOUS_LIBRARY_DEPLOY_HOOK||libraryCheckSlot(controller.scheduledTime)===undefined)return;
+    // Wait for this tick's checkpoint, even if the import itself reported an
+    // error. Hook or billing failures are independent of scheduled imports.
+    ctx.waitUntil(imports.catch(()=>{}).then(()=>checkLibraryPublication({
+      hook:env.QAMOUS_LIBRARY_DEPLOY_HOOK,scheduledTime:controller.scheduledTime,jobHash:env.IMPORT_JOB_HASH,
+      checkpoint:()=>coordinator(env).libraryCheckpoint(),revision:()=>env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION).revision(),
+      verifyFree:()=>fetchHostedFreeGuard(env.CLOUDFLARE_READ_TOKEN,JSON.parse(env.FREE_PLAN_BASELINE||'null')),
+      claim:slot=>env.COORDINATOR.getByName('public-library-refresh-clock-v1').claimLibraryRefresh(slot),
+    })).then(outcome=>console.log(JSON.stringify({event:'public_library_refresh',outcome})),
+      ()=>console.error(JSON.stringify({event:'public_library_refresh',outcome:'check-failed'}))));
+  },
   async fetch(request,env){
     const url=new URL(request.url);
     if(url.pathname==='/health'&&request.method==='GET')return response({service:'qamous-import',version:2,staging:'Free SQLite Durable Object',configured:/^[a-f0-9]{64}$/.test(env.IMPORT_JOB_HASH)});
-    if(!await isAuthorized(request,env))return response({error:'Unauthorized'},401);
+    const publication=libraryRoute(url.pathname,request.method);
+    const [admin,reader]=await Promise.all([isAuthorized(request,env.IMPORT_ADMIN_TOKEN),publication&&isAuthorized(request,env.LIBRARY_BUILD_READ_KEY)]);
+    if(!admin&&!reader)return response({error:'Unauthorized'},401);
+    if(publication){
+      try {
+        if(publication==='source')return response(await librarySource(coordinator(env),env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION)));
+        if(publication==='billing')return response(await libraryBilling(env));
+        let body;
+        try {body=await boundedJson(request,2048);}catch{throw new LibraryRequestError();}
+        return response(await libraryExport(env,body));
+      }catch(error){
+        if(error instanceof LibraryRequestError)return response({error:'Invalid library export request'},400);
+        return response({error:'Publication source temporarily unavailable'},503);
+      }
+    }
     // Authenticated inspection and the narrowly checked pre-D1 baseline repair
     // are available during pause; neither endpoint submits an import packet.
-    if(env.PUBLIC_READ_ONLY==='true'&&!(url.pathname==='/status'&&request.method==='GET')&&!(url.pathname==='/read-budget'&&request.method==='GET')&&!(url.pathname==='/public-library/billing'&&request.method==='GET')&&!(url.pathname==='/recover-baseline'&&request.method==='POST')&&!(url.pathname==='/recovery-export-budget'&&request.method==='POST')
+    if(env.PUBLIC_READ_ONLY==='true'&&!(url.pathname==='/status'&&request.method==='GET')&&!(url.pathname==='/read-budget'&&request.method==='GET')&&!(url.pathname==='/recover-baseline'&&request.method==='POST')&&!(url.pathname==='/recovery-export-budget'&&request.method==='POST')
       &&!(url.pathname==='/prepared-cards/seed'&&request.method==='POST')&&!(url.pathname==='/prepared-cards/status'&&request.method==='GET')&&!(url.pathname==='/prepared-cards/maintenance-budget'&&request.method==='POST')
       &&!(url.pathname==='/public-cache/revision'&&request.method==='GET')&&!(url.pathname==='/public-cache/seed'&&request.method==='POST'))return Response.json({error:'Imports and maintenance are paused while the public snapshot is active',code:'PUBLIC_READ_ONLY'},
       {status:503,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Retry-After':'60'}});
     try {
-      if(url.pathname==='/public-library/billing'&&request.method==='GET'){
-        const {accountId,plan,status,observedAt}=await fetchHostedFreeGuard(env.CLOUDFLARE_READ_TOKEN,JSON.parse(env.FREE_PLAN_BASELINE));
-        return response({accountId,plan,status,observedAt});
-      }
       if(url.pathname==='/read-budget'&&request.method==='GET')return response(await env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).status());
       if(url.pathname==='/maintenance/correct-seed-meanings'&&request.method==='POST') {
         const input=await boundedJson(request,1024);

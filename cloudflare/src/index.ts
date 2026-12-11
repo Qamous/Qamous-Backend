@@ -13,12 +13,13 @@ import {keywordSearchPage,keywordResults} from './keyword-search';
 import {withPublicLibrary,libraryVersion} from './public-library';
 import {libraryLucky,libraryWordInfo} from './extra-library';
 import {indexedExploreEligible,libraryExplorePage,libraryKeywordPage,librarySuggestions} from './search-library';
+import {feedLimit} from './feed-prefix';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
 import { attachProvenance, registerProvenanceRoutes, isImportPreview } from './provenance';
 import { verifyRagTurnstile } from './turnstile';
 import { seoIndex, seoShard, seoBucket, seoBrowse, seoRelated, seoDialect } from './seo';
-import { publicData, publicDataMany, publicMutationBarrier, refreshPublicMutation, preparePublicMutation } from './public-cache';
+import { publicData, publicDataMany, publicFeedPrefix, publicMutationBarrier, refreshPublicMutation, preparePublicMutation } from './public-cache';
 import { resolvePublicMutationScope } from './public-mutation-scope';
 import { exploreCacheKey, relatedKey, personalReactions, publicItemsKey, publicItemsFromBuckets } from './public-data';
 export { QamousRuntime } from './runtime';
@@ -399,6 +400,8 @@ app.patch('/word/:id',async c=>{
 
 app.get('/definitions/feed',async c=>{
   const script=feedScript(c.req.query('script'));
+  const limit=feedLimit(new URL(c.req.url).searchParams);
+  if(limit!==undefined)return c.json(await publicFeedPrefix(c.env,script,limit));
   const rows=await publicData<FeedCandidate[]>(c.env,'feed:'+script);
   // Cache candidate weights, never the permutation: every visit still gets a
   // fresh weighted order while its browser retains a stable ID snapshot.

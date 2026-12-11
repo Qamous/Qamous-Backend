@@ -4,6 +4,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {buildExtraLibrary} from '../scripts/build-extra-library.mjs';
 import {libraryLucky,libraryWordInfo,libraryImportProfile} from '../src/extra-library.ts';
+import {indexedFeedPrefix} from '../src/feed-prefix.ts';
+import {feedCandidatesSql} from '../src/feed.ts';
 import {publicItems} from '../src/public-data.ts';
 import {attachProvenance} from '../src/provenance.ts';
 import {rankedSql,withSpellings,spellingColumns} from '../src/data.ts';
@@ -33,6 +35,12 @@ test('published extra routes match public SQL, including moderation, ranking and
     const cards=await publicItems(reader,[1,2,3],false);
     files.set('cards-0',Object.fromEntries(cards.map(card=>[card.id,card])));
     await buildExtraLibrary(db,async(key,value)=>{files.set(key,JSON.parse(JSON.stringify(value)));});
+    for(const language of [0,1]) {
+      const expected=db.prepare(feedCandidatesSql).all(language).map(row=>row.definitionId).sort();
+      const {definitionIds,hasMore}=await indexedFeedPrefix(read,language,10);
+      assert.deepEqual(definitionIds.sort(),expected);
+      assert.equal(hasMore,false);
+    }
     const expectedWord=db.prepare(`SELECT w.*,${spellingColumns()} FROM words w WHERE w.id=1`).get();
     delete expectedWord.searchText;
     assert.deepEqual(await libraryWordInfo(read,1),withSpellings(expectedWord));

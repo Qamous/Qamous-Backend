@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withPublicLibrary,publishedResources} from '../src/public-library.ts';
+import {withPublicLibrary,publishedResources,publishedFeedPrefix} from '../src/public-library.ts';
 import {checkLibraryConfig} from '../scripts/refresh-public-library.mjs';
 import {readFile} from 'node:fs/promises';
 const release='1234567890abcdef12345678';
@@ -58,4 +58,24 @@ test('library can only be deployed without a public route or executable script',
   checkLibraryConfig(config);
   for(const change of [{workers_dev:true},{preview_urls:true},{routes:['*']},{main:'src/index.ts'}])
     assert.throws(()=>checkLibraryConfig({...config,...change}));
+});
+
+test('hot immutable feed shards still check moderation on every sample',async()=>{
+  const f=fixture();
+  const binding=f.env.PUBLIC_LIBRARY,original=binding.fetch;
+  let shardReads=0;
+  binding.fetch=async url=>{
+    const path=new URL(url).pathname;
+    if(path.endsWith('/feed-groups-0.json')){shardReads++;return Response.json([{weight:1,count:2}]);}
+    if(path.endsWith('/feed-ids-0-0.json')){shardReads++;return Response.json([7,8]);}
+    return original(url);
+  };
+  for(let i=0;i<2;i++){
+    const result=await publishedFeedPrefix(f.env,0,1);
+    assert.equal(result.hasMore,true);assert.ok([7,8].includes(result.definitionIds[0]));
+  }
+  assert.equal(shardReads,2);assert.equal(f.checks(),2);
+  f.env.PUBLIC_CACHE.getByName=()=>({snapshot:async()=>({revision:5,versions:[5],pending:[false]})});
+  assert.equal(await publishedFeedPrefix(f.env,0,1),undefined);
+  assert.equal(shardReads,2);
 });

@@ -14,7 +14,7 @@ export function hostedFreeGuard(body,baseline,observedAt=new Date().toISOString(
   return {accountId:BILLING_ACCOUNT,plan:'Workers Free',status:'Active',source:'hosted_free_guard',observedAt,url:BILLING_URL,baselineObservedAt:baseline.observedAt,evidence:'Verified Workers Free at installation; fresh complete API list has no active account-level subscription',accountSubscriptions:0};
 }
 export async function fetchHostedFreeGuard(token,baseline,fetcher=fetch) {
-  const response=await fetcher(BILLING_URL,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(20000)});
+  const response=await fetcher(BILLING_URL,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal:AbortSignal.timeout(20000)});
   if(!response.ok){const error=Error('Hosted billing check HTTP '+response.status);error.code=[401,403].includes(response.status)?'BILLING_READ_REQUIRED':response.status>=500||response.status===429?'RETRY_NETWORK':'BILLING_UNVERIFIED';throw error;}
   return hostedFreeGuard(await response.json(),baseline);
 }

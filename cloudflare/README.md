@@ -62,6 +62,31 @@ metadata and related-word lists use the same interval. Expired daily deadlines
 are renewed durably even when the payload is unchanged, so object restarts do
 not repeatedly reload the same content. Every API
 read checks that revision; edits and moderation invalidate it immediately.
+The homepage requests `/definitions/feed?script=franco&limit=10` (or `script=ar`).
+A limit from 1 through 50 returns `{definitionIds,hasMore}` with a fresh,
+vote-weighted sample without replacement. The private release groups IDs by
+their exact vote weight and serves only the selected ID shards. Omitting the
+limit returns the complete weighted order in `{definitionIds}`.
+
+The private `qamous-public-library` Worker stores the published dictionary as
+static files. Its Cloudflare Builds deployment runs
+`node --max-old-space-size=6144 scripts/refresh-public-library.mjs` from
+`cloudflare` on the backend's `master` branch. The importer compares its
+checkpoint with `https://api.qamous.org/public-library/version` every six
+hours. It triggers a build when the source or publication format changes.
+An unchanged build exits before exporting D1. The deployed version records
+the import checkpoint and content revision so a fresh build can make this
+decision without files from an earlier machine.
+
+The build uses the encrypted `QAMOUS_LIBRARY_READ_KEY` to request a fixed
+dictionary export from the importer. The importer stores the matching
+`LIBRARY_BUILD_READ_KEY`, the D1 export credential `LIBRARY_EXPORT_TOKEN`,
+and the Cloudflare Builds deploy-hook URL `QAMOUS_LIBRARY_DEPLOY_HOOK`.
+The build's deployment token has the Individual Workers Editor role on
+`qamous-public-library`. The export stays in the temporary build directory.
+The publisher checks the source around the export, validates each generated
+public projection, and verifies the live release after uploading it.
+
 Feed candidates are fresh for 24 hours under their scoped revision. A refresh reads the
 language index in keyset pages of 8,192 candidates. Votes and import packets invalidate
 the affected word and card groups plus discovery before submitting their D1 write.
