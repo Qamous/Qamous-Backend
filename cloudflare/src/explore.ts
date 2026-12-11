@@ -1,5 +1,6 @@
 import { ApiError, escapeLike, normalize, spellingColumns } from './data.ts';
 import { feedItemsQuery } from './feed.ts';
+import { indexedKeywordCandidates } from './keyword-search.ts';
 
 // Values are bound parameters; only the fixed sort expressions enter the SQL.
 export function exploreQuery(params: URLSearchParams) {
@@ -22,21 +23,8 @@ export function exploreQuery(params: URLSearchParams) {
   if (query) {
     const normalized = normalize(query);
     if ([...normalized].length >= 3) {
-      const literal = '"' + normalized.replaceAll('"', '""') + '"';
-      const matches: string[] = [];
-      if (scope !== 'definitions') {
-        matches.push('d.wordId IN (SELECT rowid FROM word_search WHERE word_search MATCH ?)');
-        values.push(literal);
-        matches.push("d.wordId IN (SELECT wordId FROM word_spellings WHERE searchText LIKE ? ESCAPE '\\')");
-        values.push('%'+escapeLike(normalized)+'%');
-        matches.push("d.submissionId IN (SELECT id FROM contribution_submissions WHERE francoForm LIKE ? ESCAPE '\\')");
-        values.push('%'+escapeLike(normalized)+'%');
-      }
-      if (scope !== 'words') {
-        matches.push('d.id IN (SELECT rowid FROM definition_search WHERE definition_search MATCH ?)');
-        values.push(literal);
-      }
-      filters.push('('+matches.join(' OR ')+')');
+      const candidates=indexedKeywordCandidates(normalized,scope);
+      filters.push(candidates.filter);values.push(...candidates.values);
     } else {
     const columns = scope === 'words' ? ['w.searchText'] : scope === 'definitions' ? ['d.searchText'] : ['w.searchText', 'd.searchText'];
     const aliasMatch = scope !== 'definitions' ? ` OR EXISTS(SELECT 1 FROM word_spellings a WHERE a.wordId=w.id AND a.searchText LIKE ? ESCAPE '\\') OR d.submissionId IN (SELECT id FROM contribution_submissions WHERE francoForm LIKE ? ESCAPE '\\')` : '';

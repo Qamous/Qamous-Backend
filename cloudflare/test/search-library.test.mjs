@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {buildSearchLibrary} from '../scripts/build-search-library.mjs';
-import {indexedSearchIds,libraryKeywordPage,librarySuggestions} from '../src/search-library.ts';
+import {indexedExploreEligible,indexedSearchIds,libraryExplorePage,libraryKeywordPage,librarySuggestions} from '../src/search-library.ts';
+import {exploreQuery} from '../src/explore.ts';
 import {keywordSearchQuery,wordSuggestions} from '../src/keyword-search.ts';
 import {normalize} from '../src/data.ts';
 
@@ -46,6 +47,17 @@ test('published search preserves ranked bilingual substring results, suggestions
       assert.deepEqual(await librarySuggestions(read,term),await wordSuggestions(live,term),'The current SQL and published suggestion paths agree: '+term);
     }
     assert.deepEqual(await librarySuggestions(read,'7ob4-absent'),[]);
+    for(const term of ['7ob','قلب','never found','َ'])for(const script of ['ar','franco','both']) {
+      const params=new URLSearchParams({q:term,script,scope:'all',sort:'popular',page:'2',limit:'3'});
+      assert.equal(indexedExploreEligible(params),true);
+      const query=exploreQuery(params),offset=(query.page-1)*query.limit;
+      const expected=db.prepare(query.resultsSql).all(...query.values,0,0,0,query.limit,offset);
+      const data=await libraryExplorePage(read,params);
+      assert.equal(data.total,db.prepare(query.countSql).get(...query.values).total);
+      assert.deepEqual(data.results.map(row=>row.definitionId),expected.map(row=>row.definitionId));
+    }
+    for(const params of ['country=EG','examples=1','sort=az','sort=newest','scope=words','scope=definitions'])
+      assert.equal(indexedExploreEligible(new URLSearchParams('q=love&'+params)),false);
     assert.equal(await libraryKeywordPage(async()=>undefined,'qalb',null),undefined);
     assert.equal(await libraryKeywordPage(name=>name.startsWith('cards-')?undefined:read(name),'qalb',null),undefined);
     db.exec("UPDATE users SET password='private-test-credential' WHERE id=1; UPDATE definitions SET searchText='contains private-test-credential' WHERE id=1;");

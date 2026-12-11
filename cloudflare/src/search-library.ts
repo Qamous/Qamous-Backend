@@ -39,7 +39,7 @@ async function unpack<T>(encoded:string):Promise<T> {
   return new Response(stream).json<T>();
 }
 
-export async function indexedSearchIds(read:Read,kind:SearchKind,query:string,language?:number,offset=0,limit=Infinity) {
+async function searchPage(read:Read,kind:SearchKind,query:string,language:number|undefined,offset:number,limit:number,withTotal:boolean) {
   const needle=normalize(text(query,kind==='kw'?'keyword':'q',200));
   // SQLite LIKE with a term consisting entirely of combining marks is an
   // empty substring. The release includes the empty prefix for this case.
@@ -54,19 +54,32 @@ export async function indexedSearchIds(read:Read,kind:SearchKind,query:string,la
   const page=await read(kind+'-index-'+searchBucket(prefix)) as Record<string,IndexValue>|undefined;
   if(!page)return undefined;
   const value=page['~'+prefix];
-  if(value===undefined)return []; // Every hash bucket is present in this release.
+  if(value===undefined)return {ids:[],total:0}; // Every hash bucket is present in this release.
   if(tree['~'+prefix]!==undefined) {
     if(typeof value==='object'&&'pages' in value) {
       const start=Math.floor(offset/128),end=Math.ceil((offset+limit)/128);
-      const pages=await Promise.all(value.pages[variant].slice(start,end).map(part=>unpack<number[]>(part)));
-      return pages.flat().slice(offset%128,offset%128+limit);
+      const blocks=value.pages[variant];
+      const pages=await Promise.all(blocks.slice(start,end).map(part=>unpack<number[]>(part)));
+      const ids=pages.flat().slice(offset%128,offset%128+limit);
+      let total=0;
+      if(withTotal&&blocks.length) {
+        const last=pages[blocks.length-1-start]??await unpack<number[]>(blocks[blocks.length-1]);
+        total=(blocks.length-1)*128+last.length;
+      }
+      return {ids,total};
     }
-    return (value as number[][])[variant].slice(offset,offset+limit);
+    const matches=(value as number[][])[variant];
+    return {ids:matches.slice(offset,offset+limit),total:matches.length};
   }
   const rest=needle.slice(prefix.length);
   const records=typeof value==='string'?await unpack<Leaf>(value):value as Leaf;
   const matches=records.filter(([,tails])=>tails.some(tail=>tail.startsWith(rest))).map(([member])=>member);
-  return rankedSearchIds(matches,language).slice(offset,offset+limit);
+  const ids=rankedSearchIds(matches,language);
+  return {ids:ids.slice(offset,offset+limit),total:ids.length};
+}
+
+export async function indexedSearchIds(read:Read,kind:SearchKind,query:string,language?:number,offset=0,limit=Infinity) {
+  return (await searchPage(read,kind,query,language,offset,limit,false))?.ids;
 }
 
 async function readRows(read:Read,ids:number[],resource:string,width:number) {
@@ -83,6 +96,24 @@ async function readRows(read:Read,ids:number[],resource:string,width:number) {
 const searchFields=['wordId','definitionId','definition','likeCount','dislikeCount','likeDislikeDifference','isArabic','countryCode','word',
   'wordReportCount','isLiked','isDisliked','isReported','example','arabicExample','arabicWord','francoArabicWord','arabicSpellings','francoSpellings',
   'canonicalWordId','meaningForms','definitionLanguages','dialect','originalDefinition','sourceDefinitionMarkers','sourceCredits','sourceExamples','sourcePronunciations'];
+
+// Only this filter combination uses the same matching, language preference
+// and stable ranking as keyword search. Country/example/scope/sort filters
+// must be applied before choosing the winning meaning and remain live.
+export function indexedExploreEligible(params:URLSearchParams) {
+  return Boolean(params.get('q')?.trim())&&(!params.get('scope')||params.get('scope')==='all')
+    &&(!params.get('sort')||params.get('sort')==='popular')&&!params.has('country')&&params.get('examples')!=='1';
+}
+
+export async function libraryExplorePage(read:Read,params:URLSearchParams) {
+  const script=params.get('script')||'both',page=Number(params.get('page')||1),limit=Number(params.get('limit')||12);
+  const found=await searchPage(read,'kw',params.get('q')!,script==='both'?undefined:script==='ar'?1:0,(page-1)*limit,limit,true);
+  if(!found)return;
+  const rows=await loadLibraryCards(found.ids,read);
+  if(!rows)return;
+  const results=rows.map(row=>Object.fromEntries(searchFields.filter(field=>field!=='wordReportCount'&&Object.hasOwn(row,field)).map(field=>[field,row[field]])));
+  return {results,total:found.total,page,limit};
+}
 
 export function rankedLibraryCard(card:Row) {
   return {...Object.fromEntries(searchFields.filter(field=>Object.hasOwn(card,field)).map(field=>[field,card[field]])),

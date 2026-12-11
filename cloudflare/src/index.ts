@@ -12,7 +12,7 @@ import { exploreQuery } from './explore';
 import {keywordSearchPage,keywordResults} from './keyword-search';
 import {withPublicLibrary,libraryVersion} from './public-library';
 import {libraryLucky,libraryWordInfo} from './extra-library';
-import {libraryKeywordPage,librarySuggestions} from './search-library';
+import {indexedExploreEligible,libraryExplorePage,libraryKeywordPage,librarySuggestions} from './search-library';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
 import { attachProvenance, registerProvenanceRoutes, isImportPreview } from './provenance';
@@ -314,9 +314,13 @@ app.delete('/countries/:code',async c=>{admin(c);await c.env.DB.prepare('DELETE 
 
 app.get('/word/explore',async c=>{
   const params=new URL(c.req.url).searchParams;
-  const data=params.has('ids')
-    ?publicItemsFromBuckets(params,[await publicData<Row[]>(c.env,publicItemsKey(params))])
-    :await publicData<{results:Row[];total:number;page:number;limit:number}>(c.env,exploreCacheKey(params));
+  let data;
+  if(params.has('ids'))data=publicItemsFromBuckets(params,[await publicData<Row[]>(c.env,publicItemsKey(params))]);
+  else {
+    const key=exploreCacheKey(params); // Validates all controls before index selection.
+    const published=indexedExploreEligible(params)?await withPublicLibrary(c.env,key,read=>libraryExplorePage(read,params)):undefined;
+    data=published??await publicData<{results:Row[];total:number;page:number;limit:number}>(c.env,key);
+  }
   return c.json({...data,results:await publicReactions(c,data.results)});
 });
 app.get('/word/related',async c=>c.json(await publicData<Row>(c.env,relatedKey(c.req.query('country'),c.req.query('script')))));
