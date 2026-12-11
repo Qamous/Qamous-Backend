@@ -1,9 +1,9 @@
+import {librarySource,publisherFormat,sameLibrarySource} from './library-source.ts';
 const versionUrl='https://api.qamous.org/public-library/version';
 const hookPattern=/^https:\/\/api\.cloudflare\.com\/client\/v4\/workers\/builds\/deploy_hooks\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const sixHours=6*60*60*1000;
 const validCount=value=>Number.isSafeInteger(value)&&value>=0;
 const validRevision=value=>validCount(value)&&value>=1;
-const validSource=value=>validRevision(value?.revision)&&validCount(value.cursor)&&validCount(value.completedRecords)&&/^[a-f0-9]{64}$/.test(value.jobHash);
 export function libraryCheckSlot(scheduledTime) {
   if(!Number.isSafeInteger(scheduledTime)||scheduledTime<0)return;
   const date=new Date(scheduledTime);
@@ -12,12 +12,11 @@ export function libraryCheckSlot(scheduledTime) {
 
 function requiresPublication(deployed,source) {
   if(!/^[a-f0-9]{24}$/.test(deployed?.id)||!validRevision(deployed.revision))return;
-  if(deployed.publisherFormat!==undefined&&(!validRevision(deployed.publisherFormat)||deployed.publisherFormat>3))return;
-  if(deployed.source!==undefined&&(!validSource(deployed.source)||deployed.source.revision!==deployed.revision))return;
+  if(deployed.publisherFormat!==undefined&&(!validRevision(deployed.publisherFormat)||deployed.publisherFormat>publisherFormat))return;
+  if(deployed.source!==undefined&&(!librarySource(deployed.source)||deployed.source.revision!==deployed.revision))return;
   if(deployed.revision>source.revision)return false;
   if(deployed.source?.jobHash===source.jobHash&&(deployed.source.cursor>source.cursor||deployed.source.completedRecords>source.completedRecords))return false;
-  return deployed.publisherFormat!==3||!deployed.source||deployed.revision!==source.revision||
-    deployed.source.jobHash!==source.jobHash||deployed.source.cursor!==source.cursor||deployed.source.completedRecords!==source.completedRecords;
+  return deployed.publisherFormat!==publisherFormat||!sameLibrarySource(deployed.source,source);
 }
 
 export async function checkLibraryPublication({hook,scheduledTime,jobHash,checkpoint,revision,verifyFree,claim,fetcher=fetch,clock=Date.now}) {
@@ -31,7 +30,7 @@ export async function checkLibraryPublication({hook,scheduledTime,jobHash,checkp
     const state=await checkpoint();
     if(state.inFlight!==false||state.jobHash!==jobHash)return;
     const source={revision:await revision(),cursor:state.cursor,completedRecords:state.completedRecords,jobHash};
-    if(validSource(source))return source;
+    return librarySource(source);
   };
   const source=await snapshot();
   if(!source)return 'waiting';
