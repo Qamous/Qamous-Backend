@@ -229,3 +229,29 @@ test('legacy pending and broad word tickets block claims, while beginScoped reta
     assert.equal(f.revision.snapshot(['word:9001'],1007).pending[0],true);
   } finally {f.db.close();}
 });
+test('import publications atomically fence the live canonical group, discovery and export, preserving unrelated words across restarts',()=>{
+  const f=fixture(),now=1000;
+  try {
+    let revision=f.revision;
+    const keys=['word:1','word:2','items:100,400','items:2,300','explore:q=abc','seo-shard:55'];
+    const touched=['word:1','cards:1','explore:*','seo-shard:55'];
+    const baseline=revision.snapshot(keys,now).revision;
+    assert.ok(revision.startImport('import-123',touched,baseline,now));
+    revision=new PublicCacheRevision(f.store);
+    const pending=revision.snapshot(keys,now+1);
+    assert.ok(pending.anyPending);
+    assert.deepEqual(pending.pending,[true,false,true,false,true,true]);
+    assert.deepEqual(pending.versions,[2,1,2,1,2,2]);
+    assert.equal(revision.claimScoped('competing-123',['word:1'],now+1),false);
+    revision.endImport('wrong-id123');
+    assert.ok(revision.snapshot([],now+2).anyPending);
+    assert.equal(revision.startImport('another-123',touched,2,now+2),false);
+    revision.endImport('import-123');
+    assert.equal(revision.snapshot(keys,now+3).anyPending,false);
+    assert.equal(revision.startImport('old-plan-123',touched,baseline,now+3),false);
+    assert.ok(revision.startImport('uncertain-123',touched,2,now+3));
+    const restored=new PublicCacheRevision(f.store).snapshot(keys,now+3+PUBLIC_MUTATION_LEASE_MS);
+    assert.equal(restored.anyPending,false);
+    assert.deepEqual(restored.versions,[3,1,3,1,3,3]);
+  }finally{f.db.close();}
+});

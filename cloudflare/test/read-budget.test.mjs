@@ -54,6 +54,35 @@ function cacheUsage(f,charged,essential=0) {
   f.db.prepare('INSERT INTO public_cache_write_days(day,charged,essential) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET charged=excluded.charged,essential=excluded.essential').run(day,charged,essential);
 }
 
+test('a dictionary crawl cannot consume the interactive search and account reserves',()=>{
+  const f=fixture(2_870_008);
+  try {
+    cacheUsage(f,1154);
+    changeState(f,day,state=>{
+      state.ledgerRows=68850;
+      state.tierLedgerRows={public:68840,essential:10,import:0,unknown:0};
+    });
+    assert.equal(f.ledger.status(start).storageBudget.publicRowsAvailable,6);
+    assert.equal(f.ledger.reserve(claim(4096,'public','cache:word'),start).reason,'do_storage_budget');
+    assert.equal(f.ledger.reserve(claim(4096,'import','cache:items'),start).reason,'do_storage_budget');
+    for(const route of ['/word/search/:filter','/word/suggestions','cache:explore','cache:items','cache:feed']) {
+      const r=f.ledger.reserve(claim(128,'public',route),start);
+      assert.ok(r.allowed,route);
+      f.ledger.settle(r.id,2,0,start);
+    }
+    const {interactiveLedgerCeiling,publicLedgerCeiling,ledgerCeiling}=f.ledger.status(start).storageBudget;
+    assert.equal(interactiveLedgerCeiling-publicLedgerCeiling,2000);
+    assert.equal(ledgerCeiling-interactiveLedgerCeiling,8000);
+    changeState(f,day,state=>{state.tierLedgerRows.public=interactiveLedgerCeiling;state.ledgerRows=interactiveLedgerCeiling+10;});
+    assert.equal(f.ledger.reserve(claim(128,'public','cache:items'),start).reason,'do_storage_budget');
+    assert.equal(f.ledger.reservePublicCacheWrites(1,'public',start),false);
+    assert.equal(f.ledger.reservePublicCacheWrites(1,'essential',start),true);
+    assert.ok(f.ledger.reserve(claim(128,'essential','/auth/me'),start).allowed);
+    changeState(f,day,state=>{state.charged=READ_BUDGET_POLICY.publicRows;state.ledgerRows=0;state.tierLedgerRows.public=0;});
+    assert.equal(f.ledger.reserve(claim(128,'public','/word/search/:filter'),start).reason,'daily_budget');
+  }finally{f.db.close();}
+});
+
 test('the live public accounting cap can borrow unused cache capacity without resetting spent rows',()=>{
   const f=fixture(2_749_910);
   try {

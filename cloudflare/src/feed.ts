@@ -23,8 +23,22 @@ export const feedCandidatesSql = `WITH requested(isArabic) AS (VALUES (?)) SELEC
 // Maintained alongside dictionary_cards by migration triggers. Refreshing vote
 // weights reads one covering index in the requested language, without joining
 // the definitions and words tables or rebuilding public cards.
-export const preparedFeedCandidatesSql = `SELECT definitionId,likeCount,dislikeCount
- FROM public_feed_candidates WHERE isArabic=? ORDER BY definitionId`;
+export const FEED_CHUNK_SIZE=8192;
+export const preparedFeedCandidatesSql = `/* qamous-read:10000 */ SELECT definitionId,likeCount,dislikeCount
+ FROM public_feed_candidates WHERE isArabic=? AND definitionId>? ORDER BY definitionId LIMIT ${FEED_CHUNK_SIZE}`;
+
+// Keyset pages keep a growing language index below the query-cost circuit.
+// Keep the complete candidate pool for the established weighted permutation.
+export async function preparedFeed(db:D1Database,language:number):Promise<Candidate[]> {
+  const candidates:Candidate[]=[];
+  let after=0;
+  for(;;) {
+    const {results}=await db.prepare(preparedFeedCandidatesSql).bind(language,after).all<Candidate>();
+    candidates.push(...results);
+    if(results.length<FEED_CHUNK_SIZE)return candidates;
+    after=results[results.length-1].definitionId;
+  }
+}
 
 export function feedScript(value: string | undefined): number {
   if (value !== 'ar' && value !== 'franco') throw new ApiError(400, 'Invalid feed script');

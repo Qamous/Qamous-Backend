@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {keywordSearchPage,keywordSearchQuery} from '../src/keyword-search.ts';
+import {exploreQuery} from '../src/explore.ts';
 import {escapeLike,normalize,rankedSql} from '../src/data.ts';
 
 const migrations=readdirSync(new URL('../migrations/',import.meta.url)).filter(name=>name.endsWith('.sql')).sort()
@@ -88,6 +89,13 @@ test('an absent Arabic phrase avoids a full dictionary scan and an actual D1 cos
   assert.deepEqual(improved.results,old.results);
   assert.ok(old.meta.rows_read>50_000,'fixture reproduces an overrun of the default reservation');
   assert.ok(improved.meta.rows_read<1000,'an absent long phrase must not walk the dictionary');
+  for(const scope of ['words','definitions','all']) {
+    const explore=exploreQuery(new URLSearchParams({q:term,scope,examples:'1',country:'EG',script:'ar'}));
+    const [count,page]=await db.batch([db.prepare(explore.countSql).bind(...explore.values),
+      db.prepare(explore.resultsSql).bind(...explore.values,0,0,0,explore.limit,0)]);
+    assert.equal(count.results[0].total,0);assert.deepEqual(page.results,[]);
+    assert.ok(count.meta.rows_read+page.meta.rows_read<2000,'filtered advanced search must not walk every definition for '+scope);
+  }
   t.diagnostic(JSON.stringify({legacyRowsRead:old.meta.rows_read,indexedRowsRead:improved.meta.rows_read}));
   const call=path=>mf.dispatchFetch('https://api.qamous.org'+path);
   const search=await call('/word/search/kwd='+encodeURIComponent(term));assert.equal(search.status,200,await search.clone().text());assert.deepEqual(await search.json(),[]);

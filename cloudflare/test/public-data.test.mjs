@@ -105,7 +105,15 @@ test('prepared feed refresh reads only the selected language from a covering ind
     assert.deepEqual(await resolvePublicData(db,'feed:0',true),languages[0]);
     assert.equal(reads.length,1);
     assert.equal(reads[0].rows,languages[0].length);
-    assert.ok(sql.prepare('EXPLAIN QUERY PLAN '+preparedFeedCandidatesSql).all(0).some(row=>row.detail.includes('COVERING INDEX public_feed_candidates_language')));
+    assert.ok(sql.prepare('EXPLAIN QUERY PLAN '+preparedFeedCandidatesSql).all(0,0).some(row=>row.detail.includes('COVERING INDEX public_feed_candidates_language')));
+    sql.exec(`WITH RECURSIVE n(x) AS (SELECT 5001 UNION ALL SELECT x+1 FROM n WHERE x<14001)
+      INSERT INTO public_feed_candidates SELECT x,0,0,0 FROM n`);
+    reads.length=0;
+    const grown=await resolvePublicData(db,'feed:0',true);
+    assert.equal(grown.length,languages[0].length+9001);
+    assert.equal(grown.at(-1).definitionId,14001);
+    assert.deepEqual(reads.map(r=>r.args[1]),[0,grown[8191].definitionId]);
+    assert.ok(reads.every(r=>r.rows<=8192));
     assert.ok(!reads[0].query.includes('JOIN'));
   } finally {sql.close();}
 });

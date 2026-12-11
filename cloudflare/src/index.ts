@@ -2,14 +2,17 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import type { Context } from 'hono';
-import { ApiError, type Row, type UserRow, type DictionaryRow, text, positiveId, normalize, escapeLike, nowSql, publicUser, requireUser, rankedSql, personalJoinWord, withWord, withSpellings, spellingColumns } from './data';
+import { ApiError, type Row, type UserRow, type DictionaryRow, text, positiveId, normalize, nowSql, publicUser, requireUser, rankedSql, personalJoinWord, withWord, withSpellings, spellingColumns } from './data';
 import { loadSession, createSession, logout, runtime, checkRate, checkPublicReadRate, digest, token, type AppContext } from './security';
 import { trustedSeoRead } from './seo-trust';
 import { guardD1,ReadBudgetError } from './read-budget';
 import { countryCodes } from '../../src/utils/country-codes';
 import { validateWriteRequest, requireJson } from './request-policy';
 import { exploreQuery } from './explore';
-import { keywordSearchPage, keywordSearchQuery } from './keyword-search';
+import {keywordSearchPage,keywordResults} from './keyword-search';
+import {withPublicLibrary,libraryVersion} from './public-library';
+import {libraryLucky,libraryWordInfo} from './extra-library';
+import {indexedExploreEligible,libraryExplorePage,libraryKeywordPage,librarySuggestions} from './search-library';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
 import { attachProvenance, registerProvenanceRoutes, isImportPreview } from './provenance';
@@ -26,6 +29,14 @@ const app=new Hono<AppContext>();
 const withoutSearch=(row:Row)=>{const {searchText,submissionId,...rest}=row;return rest;};
 const changed={generatedMaps:[],raw:[],affected:1};
 const deleted={raw:[],affected:1};
+async function publicReactions(c:Context<AppContext>,rows:Row[]) {
+  try {return await personalReactions(c.env.DB,rows,c.get('user')?.id||0);}
+  catch(error) {
+    if(!readUnavailable(error))throw error;
+    c.header('X-Qamous-Personalization','unavailable');
+    return rows;
+  }
+}
 async function body(c:Context<AppContext>):Promise<Row> {
   requireJson(c.req.raw.headers);
   try {const v=await c.req.json();if(v&&typeof v==='object'&&!Array.isArray(v)) return v;}catch{}
@@ -48,6 +59,9 @@ function email(value:unknown):string {
   return v;
 }
 function quotaMessage(error:Error) {return /limit|quota|resource|exceeded/i.test(error.message);}
+function readUnavailable(error:unknown) {
+  return error instanceof ReadBudgetError||error instanceof Error&&(quotaMessage(error)||/overloaded|database is (?:busy|locked)|D1_ERROR.*(?:timeout|unavailable)/i.test(error.message));
+}
 
 app.use('*',async(c,next)=>{
   c.header('X-Content-Type-Options','nosniff');
@@ -91,8 +105,8 @@ app.use('*',async(c,next)=>{
     // A saved session must not turn a cached public page into an outage when
     // authentication cannot reach D1. Preserve its cookie and show public data
     // without personal flags. Account endpoints and writes still fail closed.
-    const publicRead=['GET','HEAD'].includes(c.req.method)&&/^\/(?:seo\/|countries(?:\/|$)|posts$|sources$|word\/(?:explore|related)$|definitions\/(?:feed$|word\/\d+$))/.test(c.req.path);
-    if(!publicRead||!(error instanceof ReadBudgetError||quotaMessage(error as Error)))throw error;
+    const publicRead=['GET','HEAD'].includes(c.req.method)&&/^\/(?:seo\/|countries(?:\/|$)|posts$|sources$|word\/(?:explore|related|suggestions)$|word\/search\/kwd=|contributors\/|definitions\/(?:feed$|word\/\d+$))/.test(c.req.path);
+    if(!publicRead||!readUnavailable(error))throw error;
     c.set('user',null);c.set('sessionKey',null);c.header('X-Qamous-Personalization','unavailable');
   }
   const essential=c.req.path.startsWith('/auth/')||c.req.path.startsWith('/users/reset-password')||(!['GET','HEAD','OPTIONS'].includes(c.req.method)&&!!c.get('user'));
@@ -121,6 +135,11 @@ app.onError((error,c)=>{
 app.get('/',c=>c.json({service:'Qamous',status:'OK'}));
 app.get('/robots.txt',c=>c.text('User-agent: *\nDisallow: /\n'));
 app.get('/auth/health',async c=>{await c.env.DB.prepare('SELECT 1').first();return c.json({status:'OK'});});
+app.get('/public-library/version',async c=>{
+  c.header('Cache-Control','no-store');
+  const release=await libraryVersion(c.env);
+  return release?c.json(release):c.json({message:'Dictionary publication unavailable'},503);
+});
 app.get('/auth/session',c=>{
   const user=c.get('user');
   return c.json({session:user?{passport:{user:publicUser(user,true)}}:{},sessionId:user?'authenticated':null,authenticated:!!user});
@@ -295,10 +314,14 @@ app.delete('/countries/:code',async c=>{admin(c);await c.env.DB.prepare('DELETE 
 
 app.get('/word/explore',async c=>{
   const params=new URL(c.req.url).searchParams;
-  const data=params.has('ids')
-    ?publicItemsFromBuckets(params,[await publicData<Row[]>(c.env,publicItemsKey(params))])
-    :await publicData<{results:Row[];total:number;page:number;limit:number}>(c.env,exploreCacheKey(params));
-  return c.json({...data,results:await personalReactions(c.env.DB,data.results,c.get('user')?.id||0)});
+  let data;
+  if(params.has('ids'))data=publicItemsFromBuckets(params,[await publicData<Row[]>(c.env,publicItemsKey(params))]);
+  else {
+    const key=exploreCacheKey(params); // Validates all controls before index selection.
+    const published=indexedExploreEligible(params)?await withPublicLibrary(c.env,key,read=>libraryExplorePage(read,params)):undefined;
+    data=published??await publicData<{results:Row[];total:number;page:number;limit:number}>(c.env,key);
+  }
+  return c.json({...data,results:await publicReactions(c,data.results)});
 });
 app.get('/word/related',async c=>c.json(await publicData<Row>(c.env,relatedKey(c.req.query('country'),c.req.query('script')))));
 app.get('/word/search/all',async c=>{admin(c);return c.json((await c.env.DB.prepare('SELECT id,userId,arabicWord,francoArabicWord,createdAt,reportCount FROM words ORDER BY id').all()).results);});
@@ -306,10 +329,14 @@ app.get('/word/search/:filter',async c=>{
   const filter=c.req.param('filter');const user=c.get('user')?.id||0;
   if(filter.startsWith('kwd=')) {
     const page=keywordSearchPage(new URL(c.req.url).searchParams);
-    const query=keywordSearchQuery(filter.slice(4),user,page?{limit:page.limit+1,offset:(page.page-1)*page.limit,language:page.language}:undefined);
-    const rows=(await c.env.DB.prepare(query.sql).bind(...query.values).all()).results;
-    const results=await attachProvenance(c.env.DB,(page?rows.slice(0,page.limit):rows).map(row=>{const {searchLanguageRanking,...visible}=row;return withSpellings(visible);}));
-    return c.json(page?{results,...page,hasMore:rows.length>page.limit}:results);
+    const term=text(filter.slice(4),'keyword',200);
+    const published=await withPublicLibrary(c.env,'explore:search',read=>libraryKeywordPage(read,term,page));
+    if(Array.isArray(published))return c.json(await publicReactions(c,published));
+    if(!page)return c.json(await keywordResults(c.env.DB,term,user,null));
+    const params=new URLSearchParams({q:term,page:String(page.page),limit:String(page.limit)});
+    if(page.language!==undefined)params.set('language',page.language===1?'ar':'en');
+    const data=published??await publicData<{results:Row[];page:number;limit:number;hasMore:boolean}>(c.env,'explore:keyword?'+params);
+    return c.json({...data,results:await publicReactions(c,data.results)});
   }
   if(filter.startsWith('iso=')) {
     const code=filter.slice(4).toUpperCase();
@@ -319,11 +346,10 @@ app.get('/word/search/:filter',async c=>{
   throw new ApiError(404,'Search route not found');
 });
 app.get('/word/suggestions',async c=>{
-  const q=text(c.req.query('q'),'q',200),like='%'+escapeLike(normalize(q))+'%';
-  const rows=await c.env.DB.prepare(`SELECT MIN(w.id) AS id,w.canonicalArabic AS arabicWord,w.francoArabicWord,${spellingColumns()} FROM words w
-    WHERE w.reportCount<=5 AND EXISTS(SELECT 1 FROM public_definitions d WHERE d.wordId=w.id AND d.reportCount<=5)
-    AND (w.searchText LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM word_spellings a WHERE a.wordId=w.id AND a.searchText LIKE ? ESCAPE '\\') OR EXISTS(SELECT 1 FROM contribution_submissions s WHERE s.wordId=w.id AND s.francoForm LIKE ? ESCAPE '\\')) GROUP BY w.canonicalArabic ORDER BY w.canonicalArabic LIMIT 10`).bind(like,like,like).all();
-  return c.json(rows.results.map(withSpellings));
+  const q=text(c.req.query('q'),'q',200);
+  const published=await withPublicLibrary(c.env,'explore:search',read=>librarySuggestions(read,q));
+  if(published!==undefined)return c.json(published);
+  return c.json(await publicData<Row[]>(c.env,'explore:suggest?'+new URLSearchParams({q})));
 });
 app.post('/contributions',async c=>{
   const user=requireUser(c.get('user'));await checkRate(c,'contribution',30,3600);
@@ -340,7 +366,10 @@ app.get('/word/:id/seo',async c=>{
   return c.json(attached.map(row=>({...row,word:{...row.word as Row,id}})));
 });
 app.get('/word/:id',async c=>{
-  const row=await c.env.DB.prepare(`SELECT w.*,${spellingColumns()} FROM words w WHERE w.id=?`).bind(positiveId(c.req.param('id'))).first();
+  const id=positiveId(c.req.param('id'));
+  const published=await withPublicLibrary(c.env,'word:'+id,read=>libraryWordInfo(read,id));
+  if(published!==undefined)return c.json(published);
+  const row=await c.env.DB.prepare(`SELECT w.*,${spellingColumns()} FROM words w WHERE w.id=?`).bind(id).first();
   if(!row) throw new ApiError(404,'Word not found');return c.json(withoutSearch(withSpellings(row)));
 });
 app.post('/word',async c=>{
@@ -382,6 +411,10 @@ app.get('/definitions/most-liked',async c=>{
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(query.resultsSql).bind(user,user,user,limit,(page-1)*limit).all()).results.map(withSpellings)));
 });
 app.get('/definitions/random-matching',async c=>{
+  if(!c.get('user')){
+    const published=await withPublicLibrary(c.env,'explore:lucky',libraryLucky);
+    if(published!==undefined)return c.json(published);
+  }
   const word=await c.env.DB.prepare('SELECT wordId FROM public_definitions GROUP BY wordId HAVING SUM(isArabic=1)>0 AND SUM(isArabic=0)>0 ORDER BY random() LIMIT 1').first<{wordId:number}>();
   if(!word) return c.json([]);const user=c.get('user')?.id||0;
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(rankedSql('AND d.wordId=?')).bind(user,user,user,word.wordId).all()).results.map(withSpellings)));
@@ -389,7 +422,7 @@ app.get('/definitions/random-matching',async c=>{
 app.get('/definitions/user/:id',async c=>{const user=owner(c,positiveId(c.req.param('id'))).id;return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(personalJoinWord+' WHERE d.userId=? ORDER BY d.id').bind(user,user,user,user).all()).results.map(withWord)));});
 app.get('/definitions/word/:id',async c=>{
   const rows=await publicData<Row[]>(c.env,'word:'+positiveId(c.req.param('id')));
-  return c.json(await personalReactions(c.env.DB,rows,c.get('user')?.id||0));
+  return c.json(await publicReactions(c,rows));
 });
 app.get('/definitions/:id/country',async c=>{
   const row=await c.env.DB.prepare('SELECT c.* FROM countries c JOIN public_definitions d ON d.countryCode=c.countryCode WHERE d.id=?').bind(positiveId(c.req.param('id'))).first();

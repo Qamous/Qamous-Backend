@@ -37,8 +37,11 @@ test('snapshot pause and native read limiting work while every database and Dura
     compatibilityDate:'2026-10-16',compatibilityFlags:['nodejs_compat'],
     ratelimits:{PUBLIC_READ_RATE_LIMIT:{namespace_id:'20261023',simple:{limit:2,period:60}}},
     bindings:{PUBLIC_READ_ONLY:'true',ALLOWED_ORIGINS:'https://qamous.org',APP_URL:'https://qamous.org',
-      SEO_INTERNAL_SECRET:'synthetic-seo-secret',IMPORT_ADMIN_TOKEN:'synthetic-admin-token',IMPORT_JOB_HASH:'a'.repeat(64)},
-    outboundService:()=>{throw Error('Read policy tests must not contact external services');}}));
+      SEO_INTERNAL_SECRET:'synthetic-seo-secret',IMPORT_ADMIN_TOKEN:'synthetic-admin-token',CLOUDFLARE_READ_TOKEN:'synthetic-billing',FREE_PLAN_BASELINE:'{}',IMPORT_JOB_HASH:'a'.repeat(64)},
+    outboundService:request=>{
+      if(new URL(request.url).pathname.endsWith('/subscriptions'))return Response.json({success:true,result:[{state:'Provisioned',price:0,rate_plan:{id:'workers_free',public_name:'Workers Free'}}]});
+      throw Error('Read policy tests must not contact external services');
+    }}));
   t.after(()=>mf.dispose());
   const call=(path,{method='GET',mode,auth=false,cookie=false,data={}}={})=>mf.dispatchFetch('https://api.qamous.org'+path,{method,
     headers:{Origin:'https://qamous.org','Content-Type':'application/json','x-qamous-seo-internal':'synthetic-seo-secret',
@@ -46,6 +49,15 @@ test('snapshot pause and native read limiting work while every database and Dura
       ...(cookie?{Cookie:'qamous_session='+'b'.repeat(64)}:{})},
     body:['POST','PATCH','PUT'].includes(method)?JSON.stringify(data):undefined});
 
+  await t.test('publication reads fresh billing proof with admin authentication even in a pause',async()=>{
+    assert.equal((await call('/__import/public-library/billing')).status,401);
+    const response=await call('/__import/public-library/billing',{auth:true});
+    assert.equal(response.status,200,await response.clone().text());
+    const proof=await response.json();
+    assert.deepEqual(Object.keys(proof).sort(),['accountId','observedAt','plan','status']);
+    assert.equal(proof.plan,'Workers Free');assert.equal(proof.status,'Active');
+    assert.ok(Number.isFinite(Date.parse(proof.observedAt)));
+  });
   await t.test('health metadata and robots bypass storage even with an old session cookie',async()=>{
     for(const path of ['/','/robots.txt','/__import/health']) {
       const result=await call(path,{cookie:true});assert.equal(result.status,200,await result.text());

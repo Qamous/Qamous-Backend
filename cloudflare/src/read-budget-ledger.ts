@@ -10,6 +10,7 @@ export const READ_BUDGET_POLICY=Object.freeze({
   ledgerRowsPerOperation:8,ledgerWarningOperations:4000,
   ledgerSettledRows:5,ledgerRecoveredRows:7,
   ledgerPublicRows:54_000,ledgerTotalRows:64_000,ledgerImportRows:32_000,
+  interactiveStorageRows:2_000,
   cachePublicRows:16_000,cacheTotalRows:20_000,
   // Ledger and cache allocations share their existing 84k partition. The
   // separate 12k auxiliary pool and 4k startup margin remain untouched.
@@ -31,6 +32,12 @@ const dayAt=(now:number)=>new Date(now).toISOString().slice(0,10);
 const validInteger=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0;
 const safeRoute=(route:string)=>route.replace(/[^a-zA-Z0-9_:/.-]/g,'_').slice(0,96);
 const costKey=(queryKey:string|null|undefined,tier:ReadTier,route:string)=>queryKey?'sql:'+queryKey:'route:'+tier+':'+safeRoute(route);
+// A wide crawl can consume the general pool. Interactive dictionary lookups
+// may use 2k additional ledger units while 8k remain reserved for accounts.
+// Only fixed server-side routes qualify; URL values never select the tier.
+function interactiveRoute(route:string):boolean {
+  return ['/word/search/:filter','/word/suggestions','cache:explore','cache:items','cache:feed'].includes(route);
+}
 const empty=(day:string,rows:number):State=>({day,charged:rows,measured:0,baseline:rows,denied:0,tripped:null,alerted:0,operations:0,ledgerRows:0,tierLedgerRows:{public:0,import:0,essential:0,unknown:0},unresolved:0,minutes:{},routes:{},active:{},cleanupCursor:''});
 
 export class ReadBudgetLedger {
@@ -158,7 +165,7 @@ export class ReadBudgetLedger {
       const charged=current.charged,ceiling=tier==='essential'?READ_BUDGET_POLICY.cacheTotalRows:READ_BUDGET_POLICY.cachePublicRows,allocation=cost+1;
       if(charged+allocation>ceiling)return false;
       const next={charged:charged+allocation,essential:current.essential+(tier==='essential'?allocation:0)};
-      if(!this.storageFits(this.current(now,false),next,false))return false;
+      if(!this.storageFits(this.current(now,false),next,false,tier==='essential'))return false;
       sql.exec('INSERT INTO public_cache_write_days(day,charged,essential) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET charged=excluded.charged,essential=excluded.essential',day,next.charged,next.essential);
       return true;
     });
@@ -177,13 +184,14 @@ export class ReadBudgetLedger {
     const ledger=READ_BUDGET_POLICY.ledgerCacheRows-cache.charged-essentialCache;
     return {ledger,public:ledger-(READ_BUDGET_POLICY.ledgerTotalRows-READ_BUDGET_POLICY.ledgerPublicRows)};
   }
-  private storageFits(state:State|null,cache:CacheRows|null,publicAdmission:boolean):boolean {
+  private storageFits(state:State|null,cache:CacheRows|null,publicAdmission:boolean,interactiveReserve=false):boolean {
     const limits=this.storageLimits(cache);
     if(!state)return READ_BUDGET_POLICY.ledgerTotalRows<=limits.ledger;
     const tiers=state.tierLedgerRows!,nonessential=tiers.public+tiers.import+tiers.unknown;
-    // Cache admissions preserve the full ledger reserve for account actions.
-    // Existing ledger admissions already carry all outstanding lifecycle cost.
-    return state.ledgerRows<=limits.ledger&&((cache||publicAdmission)?nonessential<=limits.public:true);
+    // Without a cache baseline, retain the prior, more conservative split.
+    // The total ceiling still counts essential work and every existing hold.
+    const extra=cache&&interactiveReserve?READ_BUDGET_POLICY.interactiveStorageRows:0;
+    return state.ledgerRows<=limits.ledger&&((cache||publicAdmission)?nonessential<=limits.public+extra:true);
   }
   private classifyTierRows(state:State):TierRows {
     const counts={public:0,import:0,essential:0},legacy={public:0,import:0,essential:0};
@@ -271,7 +279,7 @@ export class ReadBudgetLedger {
       if(state.costCircuits?.[costKey(input.queryKey,input.tier,route)])return deny('query_cost_circuit_open',retry);
       const allocation=READ_BUDGET_POLICY.ledgerRowsPerOperation,tiers=state.tierLedgerRows!;
       const proposed={...state,ledgerRows:state.ledgerRows+allocation,tierLedgerRows:{...tiers,[input.tier]:tiers[input.tier]+allocation}};
-      if(!this.storageFits(proposed,this.cacheRows(day),input.tier!=='essential')
+      if(!this.storageFits(proposed,this.cacheRows(day),input.tier!=='essential',input.tier==='essential'||(input.tier==='public'&&interactiveRoute(route)))
         ||input.tier==='import'&&tiers.import+tiers.unknown+allocation>READ_BUDGET_POLICY.ledgerImportRows)return deny('do_storage_budget',retry);
       const ceiling=input.tier==='essential'?READ_BUDGET_POLICY.totalRows:input.tier==='import'?READ_BUDGET_POLICY.importStopRows:READ_BUDGET_POLICY.publicRows;
       if(state.charged+input.rows>ceiling)return deny(input.tier==='import'?'import_paused':'daily_budget',retry);
@@ -300,7 +308,7 @@ export class ReadBudgetLedger {
       if(lease.day!==dayAt(now)) {
         current=this.current(now,false);
         const proposed=current?{...current,ledgerRows:current.ledgerRows+READ_BUDGET_POLICY.ledgerRowsPerOperation}:null;
-        if(!current||!this.storageFits(proposed,this.cacheRows(dayAt(now)),false)){this.deny(dayAt(now),lease.route,lease.tier,'do_storage_budget',60,current);return {settled:false,charged:lease.reserved,reason:'do_storage_budget'};}
+        if(!current||!this.storageFits(proposed,this.cacheRows(dayAt(now)),false,true)){this.deny(dayAt(now),lease.route,lease.tier,'do_storage_budget',60,current);return {settled:false,charged:lease.reserved,reason:'do_storage_budget'};}
         current.ledgerRows+=READ_BUDGET_POLICY.ledgerRowsPerOperation;current.tierLedgerRows!.essential+=READ_BUDGET_POLICY.ledgerRowsPerOperation;current.operations++;
       }
       const entry=this.route(state,lease.route,lease.tier);delete state.active[id];
@@ -365,8 +373,8 @@ export class ReadBudgetLedger {
   status(now=Date.now()) {
     const state=this.current(now,false),{minutes:_minutes,routes:_routes,active:_active,cleanupCursor:_cursor,costCircuits:_circuits,...usage}=state||{};
     const cache=this.store.sql.exec('SELECT charged,essential FROM public_cache_write_days WHERE day=?',dayAt(now)).toArray()[0];
-    const limits=this.storageLimits(this.cacheRows(dayAt(now))),tiers=state?.tierLedgerRows;
+    const cacheRows=this.cacheRows(dayAt(now)),limits=this.storageLimits(cacheRows),tiers=state?.tierLedgerRows;
     const auxiliary=this.store.sql.exec('SELECT state FROM auxiliary_write_days WHERE day=?',dayAt(now)).toArray()[0];
-    return {day:dayAt(now),initialized:!!state,policy:READ_BUDGET_POLICY,usage:state?{...usage,denied:state.denied+(this.deniedDay===state.day?this.deniedCount:0)}:null,costCircuits:state?.costCircuits||{},publicCacheWrites:{initialized:!!cache,charged:cache?Number(cache.charged):null,essential:cache?Number(cache.essential):null},storageBudget:{sharedRows:READ_BUDGET_POLICY.ledgerCacheRows,ledgerCeiling:limits.ledger,publicLedgerCeiling:limits.public,publicRowsAvailable:state&&tiers?Math.max(0,Math.min(limits.ledger-state.ledgerRows,limits.public-tiers.public-tiers.import-tiers.unknown)):0},auxiliaryWrites:auxiliary?{initialized:true,...JSON.parse(String(auxiliary.state))}:{initialized:false,charged:null},denialAccounting:'Current-process counts plus legacy persisted counts; bounded events are emitted without storage writes.',active:state?Object.values(state.active).filter(a=>a.started>=now-READ_BUDGET_POLICY.leaseMs).length:0,routes:state?Object.values(state.routes).sort((a,b)=>b.charged-a.charged).slice(0,100):[]};
+    return {day:dayAt(now),initialized:!!state,policy:READ_BUDGET_POLICY,usage:state?{...usage,denied:state.denied+(this.deniedDay===state.day?this.deniedCount:0)}:null,costCircuits:state?.costCircuits||{},publicCacheWrites:{initialized:!!cache,charged:cache?Number(cache.charged):null,essential:cache?Number(cache.essential):null},storageBudget:{sharedRows:READ_BUDGET_POLICY.ledgerCacheRows,ledgerCeiling:limits.ledger,publicLedgerCeiling:limits.public,interactiveLedgerCeiling:limits.public+(cacheRows?READ_BUDGET_POLICY.interactiveStorageRows:0),publicRowsAvailable:state&&tiers?Math.max(0,Math.min(limits.ledger-state.ledgerRows,limits.public-tiers.public-tiers.import-tiers.unknown)):0},auxiliaryWrites:auxiliary?{initialized:true,...JSON.parse(String(auxiliary.state))}:{initialized:false,charged:null},denialAccounting:'Current-process counts plus legacy persisted counts; bounded events are emitted without storage writes.',active:state?Object.values(state.active).filter(a=>a.started>=now-READ_BUDGET_POLICY.leaseMs).length:0,routes:state?Object.values(state.routes).sort((a,b)=>b.charged-a.charged).slice(0,100):[]};
   }
 }

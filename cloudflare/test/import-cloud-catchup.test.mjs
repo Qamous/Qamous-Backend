@@ -107,7 +107,7 @@ async function fixture(time='22:00:01',writes=65241){
   await objects.put(key+'checkpoint.json',JSON.stringify(checkpoint));await objects.put(key+'job.json',jobText);await objects.put(key+'pages/000000.json',page);
   const budget={reserve:async request=>({allowed:true,id:request.id,day:now.toISOString().slice(0,10),reserved:request.rows}),settle:async()=>({settled:true}),reconcile:async()=>ledgerStatus()};
   const env={IMPORTS:objects,IMPORT_JOB_HASH:jobHash,CLOUDFLARE_READ_TOKEN:'synthetic',READ_BUDGET:{getByName:()=>budget},DB:{prepare:sql=>({sql}),batch:async()=>{batches++;return [{success:true,meta:{rows_written:300,rows_read:10,size_after:1000}}];}}};
-  const deps={now:()=>now,billing:async()=>({accountId:IMPORT_ACCOUNT,observedAt:now.toISOString()}),usage:async()=>usage(writes),audit:async()=>({passed:true,rowsRead:5})};
+  const deps={publication:async()=>({beforeWrite:async()=>{},unknownWrite(){},finish:async()=>{}}),now:()=>now,billing:async()=>({accountId:IMPORT_ACCOUNT,observedAt:now.toISOString()}),usage:async()=>usage(writes),audit:async()=>({passed:true,rowsRead:5})};
   return {env,deps,objects,key,get batches(){return batches;},set time(time){now=at(time);}};
 }
 

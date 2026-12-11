@@ -47,7 +47,7 @@ test('unchanged word pages avoid repeated D1 refreshes while edits still invalid
   const edited=await restarted.get(2,fresh,PUBLIC_STALE_MS,async()=>[{definition:'Corrected'}]);
   assert.equal(edited.value[0].definition,'Corrected');
   await assert.rejects(restarted.get(3,fresh,PUBLIC_STALE_MS,async()=>{throw Error('quota');}),/quota/);
-  assert.equal(publicFreshMs('feed:0'),15*60_000);
+  assert.equal(publicFreshMs('feed:0'),24*60*60_000);
 });
 
 test('country and related-word caches survive a day of object churn while mutations stay authoritative',async()=>{
@@ -136,8 +136,8 @@ test('background refreshes cannot serve or overwrite a newer moderation revision
   assert.equal((await cache.get(2,10,100_000,()=>{throw Error('must use current cache');})).value.word,'Moderated');
 });
 
-test('sitemaps remain warm for a day but a changed revision still requires fresh data',async()=>{
-  for(const key of ['seo-index','seo-shard:1000094']) {
+test('sitemaps and feed candidates remain warm for a day but a changed revision still requires fresh data',async()=>{
+  for(const key of ['seo-index','seo-shard:1000094','feed:0','feed:1']) {
     let now=0,loads=0;const store=storage(),fresh=publicFreshMs(key);
     assert.equal(fresh,24*60*60_000);
     await new PublicCacheState(store,()=>now).get(1,fresh,PUBLIC_STALE_MS,async()=>{loads++;return [{id:1}];});

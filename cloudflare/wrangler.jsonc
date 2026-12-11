@@ -7,6 +7,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  "services": [{"binding":"PUBLIC_LIBRARY","service":"qamous-public-library"}],
   "routes": [{"pattern":"api.qamous.org","custom_domain":true}],
   "ratelimits": [{"name":"PUBLIC_READ_RATE_LIMIT","namespace_id":"20261023","simple":{"limit":120,"period":60}}],
   "d1_databases": [{

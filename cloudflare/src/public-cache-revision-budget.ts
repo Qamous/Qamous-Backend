@@ -21,13 +21,14 @@ export class BudgetedPublicRevision {
   private store:Store;
   private metered:Store;
   private reserve:(cost:number)=>Promise<boolean>;
+  private reserveImport?:(cost:number)=>Promise<boolean>;
   private allowance=0;
   private lifecycle?:RevisionLifecycleBudget;
   private clock:()=>number;
   private nextCreditSweep=0;
-  constructor(store:Store,reserve:(cost:number)=>Promise<boolean>,lifecycle?:RevisionLifecycleBudget,clock=Date.now) {
+  constructor(store:Store,reserve:(cost:number)=>Promise<boolean>,lifecycle?:RevisionLifecycleBudget,clock=Date.now,reserveImport?:(cost:number)=>Promise<boolean>) {
     this.store=store;this.reserve=reserve;
-    this.lifecycle=lifecycle;this.clock=clock;
+    this.lifecycle=lifecycle;this.clock=clock;this.reserveImport=reserveImport;
     this.metered={transactionSync:callback=>store.transactionSync(callback),sql:{exec:<T extends Record<string,Value>>(query:string,...values:Value[])=>{
       const cursor=store.sql.exec<T>(query,...values),rows=cursor.toArray();
       if(typeof cursor.rowsWritten==='number') {
@@ -88,7 +89,8 @@ export class BudgetedPublicRevision {
       const planned=this.revision.writeCost(method,input,now),completion=this.lifecycle?this.revision.futureCompletionCost(method,input,now):0;
       const key=(method==='begin'?'legacy-':'scoped-')+(input.id||'');
       let allowed:boolean;
-      try{allowed=completion&&planned?await this.lifecycle!.reserve(key,planned,completion):await this.grant(planned);}
+      try{allowed=(method==='startImport'||method==='endImport')&&planned&&this.reserveImport
+        ?await this.reserveImport(planned):completion&&planned?await this.lifecycle!.reserve(key,planned,completion):await this.grant(planned);}
       catch(error){this.nextCreditSweep=0;throw error;}
       // Grants cross an asynchronous RPC boundary. Recheck both write cost and
       // lease eligibility against the actual application time, never the time

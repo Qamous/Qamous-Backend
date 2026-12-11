@@ -1,9 +1,10 @@
 import { ApiError, positiveId, joinWord, withWord, withSpellings, type Row } from './data.ts';
 import { exploreQuery } from './explore.ts';
-import { feedCandidatesSql, preparedFeedCandidatesSql, feedItemsQuery } from './feed.ts';
+import { feedCandidatesSql, preparedFeed, feedItemsQuery } from './feed.ts';
 import { attachProvenance, licenseLink } from './provenance.ts';
 import { seoIndex, seoShard, seoBucket, seoBrowse, seoDialect } from './seo.ts';
 import { validatePublicSeed } from './public-cache-keys.ts';
+import {keywordResults,keywordSearchPage,wordSuggestions} from './keyword-search.ts';
 
 export const RELATED_SAMPLE_SIZE = 100;
 export const PUBLIC_CARD_BUCKET_SIZE = 100;
@@ -143,7 +144,8 @@ export function publicItemsKey(params: URLSearchParams): string {
 export async function publicItems(db:D1Database,ids:number[],prepared=false):Promise<Row[]> {
   const ready=new Map<number,Row>();
   if(prepared) {
-    const stored=await db.prepare(`SELECT definitionId,payload FROM public_card_payloads WHERE definitionId IN (${ids.map(()=>'?').join(',')})`).bind(...ids).all<{definitionId:number;payload:string}>();
+    // Each of at most 50 IDs is a single immutable integer-primary-key lookup.
+    const stored=await db.prepare(`/* qamous-read:256 */ SELECT definitionId,payload FROM public_card_payloads WHERE definitionId IN (${ids.map(()=>'?').join(',')})`).bind(...ids).all<{definitionId:number;payload:string}>();
     for(const entry of stored.results) {
       const row=JSON.parse(entry.payload) as Row;
       validatePublicSeed('items:'+entry.definitionId,[row]);
@@ -169,7 +171,10 @@ export async function resolvePublicData(db: D1Database,key: string,preparedCards
   if(key==='posts') return (await db.prepare('SELECT id,userId,title,content,createdSeconds,createdNanoseconds FROM posts ORDER BY createdSeconds DESC,createdNanoseconds DESC').all<Row>()).results.map(p=>({id:p.id,userId:p.userId,title:p.title,content:p.content,createdAt:{seconds:p.createdSeconds,nanoseconds:p.createdNanoseconds}}));
   if(key==='sources') return (await db.prepare('SELECT id,name,sourceUrl,license,licenseUrl,rightsStatus,credit,notice,attributionRequired,releaseHash FROM import_sources ORDER BY name').all<Row>()).results.map(row=>({...row,licenseUrl:licenseLink(String(row.license),String(row.licenseUrl))}));
   if(key==='countries') return (await db.prepare('SELECT * FROM countries ORDER BY countryName').all()).results;
-  if(/^feed:[01]$/.test(key)) return (await db.prepare(preparedCards?preparedFeedCandidatesSql:feedCandidatesSql).bind(Number(key.slice(-1))).all()).results;
+  if(/^feed:[01]$/.test(key)) {
+    const language=Number(key.slice(-1));
+    return preparedCards?preparedFeed(db,language):(await db.prepare(feedCandidatesSql).bind(language).all()).results;
+  }
   if(/^word:[1-9]\d*$/.test(key)) return publicWord(db,positiveId(key.slice(5)),preparedCards);
   if(key.startsWith('items:')) {
     const params=new URLSearchParams({ids:key.slice(6)});
@@ -188,6 +193,14 @@ export async function resolvePublicData(db: D1Database,key: string,preparedCards
   }
   const related=/^related:([A-Z]{2}):(ar|franco)$/.exec(key);
   if(related) return {results:(await db.prepare(RELATED_CARDS_SQL).bind(related[1],related[2]==='ar'?1:0).all()).results,page:1,limit:6};
+  // Share anonymous discovery results while an edited library is rebuilt.
+  // These keys use the same explore:* moderation and ranking fence as Explore.
+  if(key.startsWith('explore:keyword?')) {
+    const params=new URLSearchParams(key.slice('explore:keyword?'.length)),page=keywordSearchPage(params);
+    if(!page)throw new ApiError(400,'Invalid search page');
+    return keywordResults(db,params.get('q')||'',0,page);
+  }
+  if(key.startsWith('explore:suggest?'))return wordSuggestions(db,new URLSearchParams(key.slice('explore:suggest?'.length)).get('q')||'');
   if(key.startsWith('explore:')) return publicExplore(db,new URLSearchParams(key.slice(8)));
   if(key==='seo-index') return seoIndex(db);
   if(key.startsWith('seo-shard:')) return seoShard(db,seoBucket(key.slice(10)));

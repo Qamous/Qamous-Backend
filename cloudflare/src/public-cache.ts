@@ -10,6 +10,7 @@ import { storePreparedCards } from './public-card-payloads.ts';
 import { PUBLIC_CACHE_CONTENT_V2 as CONTENT, PUBLIC_CACHE_REVISION as REVISION, validPublicCacheKey, validatePublicSeed } from './public-cache-keys.ts';
 import {publicFreshMs,PUBLIC_STALE_MS as STALE_MS} from './public-cache-policy.ts';
 import {PublicCacheLoadGate} from './public-cache-load-gate.ts';
+import {publishedResources} from './public-library.ts';
 
 // Only the exact current scoped revision is eligible. A quota outage may last
 // through a reset; unchanged, unwithdrawn content remains browsable meanwhile.
@@ -56,7 +57,7 @@ export class QamousPublicCache extends DurableObject<Env> {
       credits:()=>this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).revisionWriteCredits(),
       reserve:(id,cost,completion)=>this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).reserveRevisionLifecycle(id,cost,completion),
       complete:id=>this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).completeRevisionLifecycle(id),
-    });}
+    },Date.now,cost=>this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).reserveAuxiliaryWrites(cost,'import'));}
   async revision(): Promise<number> {
     const current=await this.revisions().run('snapshot',{},(revision,now,maintain)=>revision.snapshot([],now,maintain),true);
     if(current.anyPending) throw new Error('Public content mutation is in progress');
@@ -72,6 +73,10 @@ export class QamousPublicCache extends DurableObject<Env> {
   async claimScoped(id:string,selectors:string[],existingOnly=false):Promise<boolean> {return this.revisions().run('claimScoped',{id,selectors,existingOnly},(revision,now)=>revision.claimScoped(id,selectors,now,existingOnly));}
   async renewScoped(id:string):Promise<boolean> {return this.revisions().run('renewScoped',{id},(revision,now)=>revision.renewScoped(id,now));}
   async finishScoped(id:string):Promise<void> {await this.revisions().run('finishScoped',{id},revision=>revision.finishScoped(id));}
+  async startImport(id:string,selectors:string[],expectedRevision:number):Promise<boolean> {
+    return this.revisions().run('startImport',{id,selectors,expectedRevision},(revision,now)=>revision.startImport(id,selectors,expectedRevision,now));
+  }
+  async endImport(id:string):Promise<void> {await this.revisions().run('endImport',{id},revision=>revision.endImport(id));}
   async seed(key: string,value: unknown,revision: number): Promise<{stored:boolean}> {
     validatePublicSeed(key,value);
     if(!Number.isSafeInteger(revision) || revision<1 || await this.env.PUBLIC_CACHE.getByName(REVISION).revision()!==revision) {
@@ -121,6 +126,8 @@ export async function publicData<T>(env: Pick<Env,'PUBLIC_CACHE'>,key: string): 
 
 export async function publicDataMany<T>(env: Pick<Env,'PUBLIC_CACHE'>,keys: string[]): Promise<T[]> {
   if(!keys.length) return [];
+  const published=await publishedResources<T>(env,keys);
+  if(published)return published;
   // Check each resource before and after loading. An unrelated mutation may
   // advance the coordinator's clock without invalidating this response.
   const coordinator=env.PUBLIC_CACHE.getByName(REVISION);
