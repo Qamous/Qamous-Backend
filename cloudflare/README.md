@@ -16,8 +16,9 @@ See SECURITY.md for runtime protections and the edge policy.
 ## Daily storage allocation
 
 The read ledger and public cache share their existing 84,000-row write partition.
-Idle cache capacity can fund query accounting, with 10,000 ledger rows and 4,000
-cache rows protected for essential account work. The 12,000-row auxiliary pool,
+Interactive search, suggestions and homepage feed reads can use up to 2,000 ledger
+units beyond the crawl ceiling. Account operations retain 8,000 dedicated ledger
+units and 4,000 cache units. All admissions count against the same total. The 12,000-row auxiliary pool,
 4,000-row startup margin, D1 read ceilings, import limits and rate limits remain
 unchanged. The authenticated budget status exposes the effective ceilings under
 `storageBudget`; the old policy values describe the baseline partition.
@@ -39,6 +40,10 @@ metadata and related-word lists use the same interval. Expired daily deadlines
 are renewed durably even when the payload is unchanged, so object restarts do
 not repeatedly reload the same content. Every API
 read checks that revision; edits and moderation invalidate it immediately.
+Feed candidates are fresh for 24 hours under their scoped revision. A refresh reads the
+language index in keyset pages of 8,192 candidates. Votes and import packets invalidate
+the affected word and card groups plus discovery before submitting their D1 write.
+An uncertain import blocks its affected data until its two-minute lease expires.
 Other public payloads retain their 15-minute refresh interval, and the web
 Worker's HTML cache lasts 60 seconds.
 

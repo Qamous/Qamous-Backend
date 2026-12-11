@@ -29,6 +29,14 @@ const app=new Hono<AppContext>();
 const withoutSearch=(row:Row)=>{const {searchText,submissionId,...rest}=row;return rest;};
 const changed={generatedMaps:[],raw:[],affected:1};
 const deleted={raw:[],affected:1};
+async function publicReactions(c:Context<AppContext>,rows:Row[]) {
+  try {return await personalReactions(c.env.DB,rows,c.get('user')?.id||0);}
+  catch(error) {
+    if(!(error instanceof ReadBudgetError||quotaMessage(error as Error)))throw error;
+    c.header('X-Qamous-Personalization','unavailable');
+    return rows;
+  }
+}
 async function body(c:Context<AppContext>):Promise<Row> {
   requireJson(c.req.raw.headers);
   try {const v=await c.req.json();if(v&&typeof v==='object'&&!Array.isArray(v)) return v;}catch{}
@@ -94,7 +102,7 @@ app.use('*',async(c,next)=>{
     // A saved session must not turn a cached public page into an outage when
     // authentication cannot reach D1. Preserve its cookie and show public data
     // without personal flags. Account endpoints and writes still fail closed.
-    const publicRead=['GET','HEAD'].includes(c.req.method)&&/^\/(?:seo\/|countries(?:\/|$)|posts$|sources$|word\/(?:explore|related)$|definitions\/(?:feed$|word\/\d+$))/.test(c.req.path);
+    const publicRead=['GET','HEAD'].includes(c.req.method)&&/^\/(?:seo\/|countries(?:\/|$)|posts$|sources$|word\/(?:explore|related|suggestions)$|word\/search\/kwd=|contributors\/|definitions\/(?:feed$|word\/\d+$))/.test(c.req.path);
     if(!publicRead||!(error instanceof ReadBudgetError||quotaMessage(error as Error)))throw error;
     c.set('user',null);c.set('sessionKey',null);c.header('X-Qamous-Personalization','unavailable');
   }
@@ -301,7 +309,7 @@ app.get('/word/explore',async c=>{
   const data=params.has('ids')
     ?publicItemsFromBuckets(params,[await publicData<Row[]>(c.env,publicItemsKey(params))])
     :await publicData<{results:Row[];total:number;page:number;limit:number}>(c.env,exploreCacheKey(params));
-  return c.json({...data,results:await personalReactions(c.env.DB,data.results,c.get('user')?.id||0)});
+  return c.json({...data,results:await publicReactions(c,data.results)});
 });
 app.get('/word/related',async c=>c.json(await publicData<Row>(c.env,relatedKey(c.req.query('country'),c.req.query('script')))));
 app.get('/word/search/all',async c=>{admin(c);return c.json((await c.env.DB.prepare('SELECT id,userId,arabicWord,francoArabicWord,createdAt,reportCount FROM words ORDER BY id').all()).results);});
@@ -402,7 +410,7 @@ app.get('/definitions/random-matching',async c=>{
 app.get('/definitions/user/:id',async c=>{const user=owner(c,positiveId(c.req.param('id'))).id;return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(personalJoinWord+' WHERE d.userId=? ORDER BY d.id').bind(user,user,user,user).all()).results.map(withWord)));});
 app.get('/definitions/word/:id',async c=>{
   const rows=await publicData<Row[]>(c.env,'word:'+positiveId(c.req.param('id')));
-  return c.json(await personalReactions(c.env.DB,rows,c.get('user')?.id||0));
+  return c.json(await publicReactions(c,rows));
 });
 app.get('/definitions/:id/country',async c=>{
   const row=await c.env.DB.prepare('SELECT c.* FROM countries c JOIN public_definitions d ON d.countryCode=c.countryCode WHERE d.id=?').bind(positiveId(c.req.param('id'))).first();

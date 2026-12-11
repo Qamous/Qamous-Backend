@@ -2,6 +2,8 @@ import {IMPORT_MANIFEST,IMPORT_ACCOUNT,IMPORT_DATABASE,IMPORT_LIMITS,CLOUD_PACKE
 import {fetchBillingProof} from '../scripts/import-billing.mjs';
 import {guardD1,READ_BUDGET_OBJECT,ReadBudgetError} from './read-budget.ts';
 
+import {importFence} from './import-scopes.mjs';
+
 const encode=new TextEncoder();
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',typeof value==='string'?encode.encode(value):value))).map(b=>b.toString(16).padStart(2,'0')).join('');
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -61,7 +63,8 @@ async function integrity(env) {
   return {passed:true,checkedAt:new Date().toISOString(),checks:result.results,rowsRead:result.meta.rows_read||0};
 }
 export async function runCloudImport(env,origin='scheduled',dependencies={}) {
-  env={...env,DB:guardD1(env.DB,env,{route:'import:packet-and-audit',tier:'import'})};
+  const database=env.DB;
+  env={...env,DB:guardD1(database,env,{route:'import:packet-and-audit',tier:'import'})};
   const now=dependencies.now?.()||new Date(),started=now.toISOString();
   const loaded=await boundedObject(env.IMPORTS,stateKey(env),131072);
   if(!loaded)return {state:'not_armed',reason:'Stage and verify the immutable import objects first'};
@@ -100,7 +103,7 @@ export async function runCloudImport(env,origin='scheduled',dependencies={}) {
       state.status='waiting_for_free_quota';state.reason='Shared Free quota reserve reached';state.nextAttemptAt=quota.nextAttemptAt;
       delete state.lease;await persist();return publicStatus(state);
     }
-    const operations=2+(!state.schemaVerifiedAt?2:0)+(!state.verifiedScheduledBatch||state.lastAudit?.utcDay!==quota.day||state.cursor+1>=state.packetCount?1:0);
+    const operations=3+(!state.schemaVerifiedAt?2:0)+(!state.verifiedScheduledBatch||state.lastAudit?.utcDay!==quota.day||state.cursor+1>=state.packetCount?1:0);
     const capacity=importLedgerCapacity(sharedLedger,now,operations);
     state.sharedBudget={checkedAt:observedAt,...capacity};
     if(!capacity.allowed)throw new ReadBudgetError(capacity.reason,capacity.retryAfter);
@@ -136,6 +139,7 @@ export async function runCloudImport(env,origin='scheduled',dependencies={}) {
     if(beforeWrite.toISOString().slice(0,10)!==quota.day||beforeWrite.getUTCHours()===23&&beforeWrite.getUTCMinutes()>=55) {
       state.status='waiting_for_free_quota';state.reason='Waiting for the next import window';state.nextAttemptAt=nextImportWindow(beforeWrite);delete state.lease;await persist();return publicStatus(state);
     }
+    const publication=await (dependencies.publication||importFence)(env,env.DB,packet);
     // Persist the reservation BEFORE submitting SQL. An isolate crash, lost
     // response or expired lease replays this exact insert-only transaction.
     state.inFlight={index:state.cursor,sha256:await digest(JSON.stringify(packet)),startedAt:started,origin,reservedWrites:CLOUD_PACKET_RESERVE};
@@ -145,7 +149,10 @@ export async function runCloudImport(env,origin='scheduled',dependencies={}) {
     // 200k reads for its <=32 statements / <=90k SQL bytes (well above observed
     // packet costs), and persist an overrun circuit if that expectation changes.
     const perStatement=Math.floor(200000/packet.statements.length);
-    const results=await env.DB.batch(packet.statements.map(sql=>env.DB.prepare(`/* qamous-read:${perStatement} */ `+sql)));
+    const writer=guardD1(database,env,{route:'import:packet-and-audit',tier:'import',beforeWrite:publication.beforeWrite,unknownWrite:publication.unknownWrite});
+    let results;
+    try {results=await writer.batch(packet.statements.map(sql=>writer.prepare(`/* qamous-read:${perStatement} */ `+sql)));}
+    finally {await publication.finish();}
     if(results.some(r=>r.success===false))throw Error('D1 transaction failed');
     const measured=costs(results);
     if(![measured.rowsWritten,measured.rowsRead,measured.databaseBytes].every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('D1 metrics are unavailable');
@@ -189,7 +196,7 @@ export async function runCloudImport(env,origin='scheduled',dependencies={}) {
       delete state.inFlight;
     }
     const quota=error.code==='D1_READ_BUDGET'||/D1.*(exceeded|quota|daily limit)|(exceeded|quota|daily limit).*D1/i.test(message);
-    const briefBudgetHold=error.code==='D1_READ_BUDGET'&&['burn_rate','concurrency','import_concurrency','coordinator_unavailable'].includes(error.reason);
+    const briefBudgetHold=error.code==='D1_READ_BUDGET'&&['burn_rate','concurrency','import_concurrency','coordinator_unavailable','import_publication_conflict','import_publication_unavailable'].includes(error.reason);
     const access=error.code==='BILLING_READ_REQUIRED';
     const retry=message===BASELINE_HALT_REASON||error.code==='RETRY_NETWORK'||/network|fetch failed|timed? ?out|temporar|overloaded|internal error|try again|database (busy|locked)|429|50[0234]/i.test(message);
     state.consecutiveFailures=(state.consecutiveFailures||0)+1;

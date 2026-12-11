@@ -9,6 +9,8 @@ import { digest, type AppBindings } from './security';
 import { claimBudget, claimBudgetSet, chatbotBudgetClaims, chatbotLimitResponse, type ChatbotCaller } from './budget';
 import { attachProvenance, type SourceCredit } from './provenance';
 import { guardD1,READ_BUDGET_OBJECT } from './read-budget';
+import {publicMutationBarrier} from './public-cache';
+import {resolvePublicMutationScope} from './public-mutation-scope';
 
 interface EmbedResult {data:number[][];}
 interface GenerateResult {response?:string; choices?:{message?:{content?:string}}[];}
@@ -119,8 +121,12 @@ export class QamousRuntime extends DurableObject<AppBindings> {
         (action==='unlike'&&previous?.liked!==1)||(action==='undislike'&&previous?.liked!==0)) return {success:false,message:'Reaction is already in the requested state',...await state()};
       // Triggers keep counts and reputation atomic with the vote, including
       // account deletion and definition ownership changes outside this object.
-      if(target===null) await db.prepare('DELETE FROM "definition-likes-dislikes" WHERE definitionId=? AND userId=? AND liked=?').bind(definitionId,userId,previous!.liked).run();
-      else await db.prepare('INSERT INTO "definition-likes-dislikes"(definitionId,userId,liked) VALUES(?,?,?) ON CONFLICT(definitionId,userId) DO UPDATE SET liked=excluded.liked').bind(definitionId,userId,target).run();
+      const barrier=publicMutationBarrier(this.env,()=>resolvePublicMutationScope(db,'POST','/reactions/'+definitionId+'/like',{},userId));
+      const writer=guardD1(this.env.DB,this.env,{route:'runtime:reaction',tier:'essential',beforeWrite:barrier.beforeWrite,unknownWrite:barrier.unknownWrite});
+      try {
+        if(target===null) await writer.prepare('DELETE FROM "definition-likes-dislikes" WHERE definitionId=? AND userId=? AND liked=?').bind(definitionId,userId,previous!.liked).run();
+        else await writer.prepare('INSERT INTO "definition-likes-dislikes"(definitionId,userId,liked) VALUES(?,?,?) ON CONFLICT(definitionId,userId) DO UPDATE SET liked=excluded.liked').bind(definitionId,userId,target).run();
+      } finally {await barrier.finish();}
       return {success:true,message:target===null?'Reaction removed':target===1?'Successfully liked the definition':'Successfully disliked the definition',...await state()};
     });
     this.reactionTail=operation.then(()=>{},()=>{});

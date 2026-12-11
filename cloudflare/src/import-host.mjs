@@ -160,11 +160,15 @@ export default {
     if(!await isAuthorized(request,env))return response({error:'Unauthorized'},401);
     // Authenticated inspection and the narrowly checked pre-D1 baseline repair
     // are available during pause; neither endpoint submits an import packet.
-    if(env.PUBLIC_READ_ONLY==='true'&&!(url.pathname==='/status'&&request.method==='GET')&&!(url.pathname==='/read-budget'&&request.method==='GET')&&!(url.pathname==='/recover-baseline'&&request.method==='POST')&&!(url.pathname==='/recovery-export-budget'&&request.method==='POST')
+    if(env.PUBLIC_READ_ONLY==='true'&&!(url.pathname==='/status'&&request.method==='GET')&&!(url.pathname==='/read-budget'&&request.method==='GET')&&!(url.pathname==='/public-library/billing'&&request.method==='GET')&&!(url.pathname==='/recover-baseline'&&request.method==='POST')&&!(url.pathname==='/recovery-export-budget'&&request.method==='POST')
       &&!(url.pathname==='/prepared-cards/seed'&&request.method==='POST')&&!(url.pathname==='/prepared-cards/status'&&request.method==='GET')&&!(url.pathname==='/prepared-cards/maintenance-budget'&&request.method==='POST')
       &&!(url.pathname==='/public-cache/revision'&&request.method==='GET')&&!(url.pathname==='/public-cache/seed'&&request.method==='POST'))return Response.json({error:'Imports and maintenance are paused while the public snapshot is active',code:'PUBLIC_READ_ONLY'},
       {status:503,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Retry-After':'60'}});
     try {
+      if(url.pathname==='/public-library/billing'&&request.method==='GET'){
+        const {accountId,plan,status,observedAt}=await fetchHostedFreeGuard(env.CLOUDFLARE_READ_TOKEN,JSON.parse(env.FREE_PLAN_BASELINE));
+        return response({accountId,plan,status,observedAt});
+      }
       if(url.pathname==='/read-budget'&&request.method==='GET')return response(await env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).status());
       if(url.pathname==='/maintenance/correct-seed-meanings'&&request.method==='POST') {
         const input=await boundedJson(request,1024);

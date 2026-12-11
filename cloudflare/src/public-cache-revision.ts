@@ -3,8 +3,8 @@ import {validPublicCacheKey,publicItemIds} from './public-cache-keys.ts';
 interface SqlStore {exec<T extends Record<string,string|number|null>=Record<string,string|number|null>>(query:string,...values:(string|number|null)[]):{toArray():T[];one():T};}
 interface Store {sql:SqlStore;transactionSync<T>(callback:()=>T):T;}
 export interface PublicCacheSnapshot {revision:number;versions:number[];pending:boolean[];anyPending:boolean;}
-export type RevisionWriteMethod='snapshot'|'invalidate'|'begin'|'finish'|'beginScoped'|'claimScoped'|'renewScoped'|'finishScoped';
-export interface RevisionWriteInput {id?:string;selectors?:string[];existingOnly?:boolean;}
+export type RevisionWriteMethod='snapshot'|'invalidate'|'begin'|'finish'|'beginScoped'|'claimScoped'|'renewScoped'|'finishScoped'|'startImport'|'endImport';
+export interface RevisionWriteInput {id?:string;selectors?:string[];existingOnly?:boolean;expectedRevision?:number;}
 export interface RevisionCompletion {key:string;id:string;scoped:boolean;cost:number;expires:number;}
 // D1 has a 30-second statement/batch timeout. Every admitted mutation renews
 // this two-minute barrier immediately before executing; a lost request cannot
@@ -40,7 +40,7 @@ export class PublicCacheRevision {
     const legacy=tables.has('public_cache_revision')?store.sql.exec<{revision:number}>('SELECT revision FROM public_cache_revision WHERE id=1').toArray()[0]?.revision:undefined;
     const clock=tables.has('public_cache_clock')?store.sql.exec<{revision:number}>('SELECT revision FROM public_cache_clock WHERE id=1').toArray()[0]?.revision:undefined;
     let schema=0;
-    for(const name of ['public_cache_revision','public_cache_mutations','public_cache_clock','public_cache_scope_versions','public_cache_scoped_mutations','public_cache_mutation_scopes'])if(!tables.has(name))schema+=3;
+    for(const name of ['public_cache_revision','public_cache_mutations','public_cache_clock','public_cache_scope_versions','public_cache_scoped_mutations','public_cache_mutation_scopes','public_cache_import_ticket'])if(!tables.has(name))schema+=3;
     for(const [index,table] of [['public_cache_mutations_expiry','public_cache_mutations'],['public_cache_scoped_mutations_expiry','public_cache_scoped_mutations'],['public_cache_mutation_scopes_selector','public_cache_mutation_scopes']])if(!tables.has(index)) {
       schema+=2+(tables.has(table)?Number(store.sql.exec<{n:number}>(`SELECT COUNT(*) AS n FROM ${table}`).one().n):0);
     }
@@ -57,6 +57,7 @@ export class PublicCacheRevision {
       store.sql.exec('CREATE INDEX IF NOT EXISTS public_cache_mutations_expiry ON public_cache_mutations(expires)');
       store.sql.exec('CREATE TABLE IF NOT EXISTS public_cache_clock(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL)');
       store.sql.exec('INSERT OR IGNORE INTO public_cache_clock SELECT id,revision FROM public_cache_revision WHERE id=1');
+      store.sql.exec('CREATE TABLE IF NOT EXISTS public_cache_import_ticket(slot INTEGER PRIMARY KEY,id TEXT NOT NULL,expires INTEGER NOT NULL,selectors TEXT NOT NULL)');
       store.sql.exec('CREATE TABLE IF NOT EXISTS public_cache_scope_versions(selector TEXT PRIMARY KEY,revision INTEGER NOT NULL) WITHOUT ROWID');
       store.sql.exec('CREATE TABLE IF NOT EXISTS public_cache_scoped_mutations(id TEXT PRIMARY KEY,expires INTEGER NOT NULL)');
       store.sql.exec('CREATE INDEX IF NOT EXISTS public_cache_scoped_mutations_expiry ON public_cache_scoped_mutations(expires)');
@@ -103,6 +104,11 @@ export class PublicCacheRevision {
     if(method==='snapshot')return this.expiryCost(now);
     if(method==='invalidate')return 2;
     if(!validIdentifier(id))throw new Error('Invalid public mutation identifier');
+    if(method==='endImport')return sql.exec('SELECT 1 FROM public_cache_import_ticket WHERE slot=1 AND id=?',id).toArray().length;
+    if(method==='startImport'){
+      if(!Array.isArray(input.selectors)||!input.selectors.length||input.selectors.length>500||input.selectors.some(s=>!validPublicCacheSelector(s)))throw Error('Invalid import publication selectors');
+      return this.readyForImport(input.expectedRevision,now)?new Set(input.selectors).size+2:0;
+    }
     if(method==='finish')return sql.exec('SELECT id FROM public_cache_mutations WHERE id=?',id).toArray().length?5:0;
     if(method==='begin')return 5+this.expiryCost(now);
     const own=sql.exec<{selector:string}>('SELECT selector FROM public_cache_mutation_scopes WHERE mutationId=?',id).toArray().map(row=>row.selector);
@@ -154,8 +160,9 @@ export class PublicCacheRevision {
       const sql=this.store.sql,legacy=Number(sql.exec('SELECT revision FROM public_cache_revision WHERE id=1').one().revision);
       const revision=Number(sql.exec('SELECT revision FROM public_cache_clock WHERE id=1').one().revision);
       const legacyPending=sql.exec('SELECT id FROM public_cache_mutations LIMIT 1').toArray().length>0;
-      const anyPending=legacyPending||sql.exec('SELECT id FROM public_cache_scoped_mutations LIMIT 1').toArray().length>0;
-      const groups=keys.map(selectorsFor),selectors=[...new Set(groups.flat())],versions=new Map<string,number>(),pending=new Set<string>();
+      const importTicket=sql.exec<{selectors:string}>('SELECT selectors FROM public_cache_import_ticket WHERE slot=1 AND expires>?',now).toArray()[0];
+      const anyPending=legacyPending||!!importTicket||sql.exec('SELECT id FROM public_cache_scoped_mutations LIMIT 1').toArray().length>0;
+      const groups=keys.map(selectorsFor),selectors=[...new Set(groups.flat())],versions=new Map<string,number>(),pending=new Set<string>(importTicket?JSON.parse(importTicket.selectors):[]);
       // Indexed equality lookups avoid scanning every saved scope or ticket.
       for(let offset=0;offset<selectors.length;offset+=80) {
         const chunk=selectors.slice(offset,offset+80),marks=chunk.map(()=>'?').join(',');
@@ -168,6 +175,7 @@ export class PublicCacheRevision {
   }
   private conflicts(id:string,selectors:Set<string>,now:number):boolean {
     const sql=this.store.sql;
+    if(sql.exec('SELECT 1 FROM public_cache_import_ticket WHERE slot=1 AND expires>?',now).toArray().length)return true;
     if(sql.exec('SELECT id FROM public_cache_mutations WHERE expires>? LIMIT 1',now).toArray().length)return true;
     const words=[...selectors].filter(selector=>/^word:[1-9]\d*$/.test(selector));
     if(selectors.has('word:*')) {
@@ -232,10 +240,32 @@ export class PublicCacheRevision {
       sql.exec('DELETE FROM public_cache_scoped_mutations WHERE id=?',id);
     });
   }
+  private readyForImport(expected:number|undefined,now:number):boolean {
+    if(!expected)return false;
+    return !!this.store.sql.exec(`SELECT 1 FROM public_cache_clock WHERE id=1 AND revision=?
+      AND NOT EXISTS(SELECT 1 FROM public_cache_mutations)
+      AND NOT EXISTS(SELECT 1 FROM public_cache_scoped_mutations)
+      AND NOT EXISTS(SELECT 1 FROM public_cache_import_ticket WHERE slot=1 AND expires>?)`,expected,now).toArray().length;
+  }
+  startImport(id:string,selectors:string[],expectedRevision:number,now=Date.now()):boolean {
+    if(!validIdentifier(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1||!Array.isArray(selectors)||!selectors.length||selectors.length>500||selectors.some(s=>!validPublicCacheSelector(s)))throw new Error('Invalid import publication');
+    return this.store.transactionSync(()=>{
+      if(!this.readyForImport(expectedRevision,now))return false;
+      const keys=[...new Set(selectors)];
+      this.bump(keys);
+      this.store.sql.exec('INSERT INTO public_cache_import_ticket VALUES(1,?,?,?) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,expires=excluded.expires,selectors=excluded.selectors',id,now+PUBLIC_MUTATION_LEASE_MS,JSON.stringify([...keys]));
+      return true;
+    });
+  }
+  endImport(id:string):void {
+    if(!validIdentifier(id))throw new Error('Invalid import publication');
+    this.store.sql.exec('DELETE FROM public_cache_import_ticket WHERE slot=1 AND id=?',id);
+  }
   begin(id:string,now=Date.now()) {
     if(!validIdentifier(id)) throw new Error('Invalid public mutation identifier');
     return this.store.transactionSync(()=>{
       this.expire(now);
+      if(this.store.sql.exec('SELECT 1 FROM public_cache_import_ticket WHERE slot=1 AND expires>?',now).toArray().length)throw new Error('Import publication is in progress');
       this.store.sql.exec('INSERT INTO public_cache_mutations(id,expires) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET expires=excluded.expires',id,now+PUBLIC_MUTATION_LEASE_MS);
       this.legacyBump();
     });
