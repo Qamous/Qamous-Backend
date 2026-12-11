@@ -1,4 +1,5 @@
-import {ApiError,escapeLike,normalize,rankedSql,text} from './data.ts';
+import {ApiError,escapeLike,normalize,rankedSql,spellingColumns,text,withSpellings} from './data.ts';
+import {attachProvenance} from './provenance.ts';
 
 export function keywordSearchPage(params:URLSearchParams) {
   if(!params.has('page')&&!params.has('limit'))return null;
@@ -46,4 +47,29 @@ export function keywordSearchQuery(value:string,userId=0,page?:{limit:number;off
     SELECT d.id FROM contribution_submissions s CROSS JOIN definitions d INDEXED BY definitions_submission_language
       WHERE s.francoForm LIKE ? ESCAPE '\\' AND d.submissionId=s.id
   )`),values:[userId,userId,userId,literal,literal,like,like]},page);
+}
+
+export async function keywordResults(db:D1Database,term:string,user:number,page:ReturnType<typeof keywordSearchPage>) {
+  const query=keywordSearchQuery(term,user,page?{limit:page.limit+1,offset:(page.page-1)*page.limit,language:page.language}:undefined);
+  const {results:rows}=await db.prepare(query.sql).bind(...query.values).all();
+  const results=await attachProvenance(db,(page?rows.slice(0,page.limit):rows).map(row=>{
+    const {searchLanguageRanking,...visible}=row;return withSpellings(visible);
+  }));
+  return page?{results,...page,hasMore:rows.length>page.limit}:results;
+}
+
+export async function wordSuggestions(db:D1Database,term:string) {
+  const needle=normalize(text(term,'q',200)),like='%'+escapeLike(needle)+'%';
+  const trigram=[...needle].length>=3;
+  const lookup=trigram?'SELECT rowid FROM word_search WHERE word_search MATCH ?':"SELECT id FROM words WHERE searchText LIKE ? ESCAPE '\\'";
+  const query=`WITH candidates(id) AS MATERIALIZED (
+    ${lookup}
+    UNION SELECT wordId FROM word_spellings WHERE searchText LIKE ? ESCAPE '\\'
+    UNION SELECT wordId FROM contribution_submissions WHERE francoForm LIKE ? ESCAPE '\\'
+  ) SELECT MIN(w.id) AS id,w.canonicalArabic AS arabicWord,w.francoArabicWord,${spellingColumns()}
+    FROM candidates c CROSS JOIN words w ON w.id=c.id
+    WHERE w.reportCount<=5 AND EXISTS(SELECT 1 FROM public_definitions d WHERE d.wordId=w.id AND d.reportCount<=5)
+    GROUP BY w.canonicalArabic ORDER BY w.canonicalArabic LIMIT 10`;
+  const {results}=await db.prepare(query).bind(trigram?'"'+needle.replaceAll('"','""')+'"':like,like,like).all();
+  return results.map(withSpellings);
 }

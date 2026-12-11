@@ -2,14 +2,16 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import type { Context } from 'hono';
-import { ApiError, type Row, type UserRow, type DictionaryRow, text, positiveId, normalize, escapeLike, nowSql, publicUser, requireUser, rankedSql, personalJoinWord, withWord, withSpellings, spellingColumns } from './data';
+import { ApiError, type Row, type UserRow, type DictionaryRow, text, positiveId, normalize, nowSql, publicUser, requireUser, rankedSql, personalJoinWord, withWord, withSpellings, spellingColumns } from './data';
 import { loadSession, createSession, logout, runtime, checkRate, checkPublicReadRate, digest, token, type AppContext } from './security';
 import { trustedSeoRead } from './seo-trust';
 import { guardD1,ReadBudgetError } from './read-budget';
 import { countryCodes } from '../../src/utils/country-codes';
 import { validateWriteRequest, requireJson } from './request-policy';
 import { exploreQuery } from './explore';
-import { keywordSearchPage, keywordSearchQuery } from './keyword-search';
+import {keywordSearchPage,keywordResults} from './keyword-search';
+import {withPublicLibrary} from './public-library';
+import {libraryKeywordPage,librarySuggestions} from './search-library';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
 import { attachProvenance, registerProvenanceRoutes, isImportPreview } from './provenance';
@@ -306,10 +308,14 @@ app.get('/word/search/:filter',async c=>{
   const filter=c.req.param('filter');const user=c.get('user')?.id||0;
   if(filter.startsWith('kwd=')) {
     const page=keywordSearchPage(new URL(c.req.url).searchParams);
-    const query=keywordSearchQuery(filter.slice(4),user,page?{limit:page.limit+1,offset:(page.page-1)*page.limit,language:page.language}:undefined);
-    const rows=(await c.env.DB.prepare(query.sql).bind(...query.values).all()).results;
-    const results=await attachProvenance(c.env.DB,(page?rows.slice(0,page.limit):rows).map(row=>{const {searchLanguageRanking,...visible}=row;return withSpellings(visible);}));
-    return c.json(page?{results,...page,hasMore:rows.length>page.limit}:results);
+    const term=text(filter.slice(4),'keyword',200);
+    const published=await withPublicLibrary(c.env,'explore:search',read=>libraryKeywordPage(read,term,page));
+    if(Array.isArray(published))return c.json(await personalReactions(c.env.DB,published,user));
+    if(!page)return c.json(await keywordResults(c.env.DB,term,user,null));
+    const params=new URLSearchParams({q:term,page:String(page.page),limit:String(page.limit)});
+    if(page.language!==undefined)params.set('language',page.language===1?'ar':'en');
+    const data=published??await publicData<{results:Row[];page:number;limit:number;hasMore:boolean}>(c.env,'explore:keyword?'+params);
+    return c.json({...data,results:await personalReactions(c.env.DB,data.results,user)});
   }
   if(filter.startsWith('iso=')) {
     const code=filter.slice(4).toUpperCase();
@@ -319,11 +325,10 @@ app.get('/word/search/:filter',async c=>{
   throw new ApiError(404,'Search route not found');
 });
 app.get('/word/suggestions',async c=>{
-  const q=text(c.req.query('q'),'q',200),like='%'+escapeLike(normalize(q))+'%';
-  const rows=await c.env.DB.prepare(`SELECT MIN(w.id) AS id,w.canonicalArabic AS arabicWord,w.francoArabicWord,${spellingColumns()} FROM words w
-    WHERE w.reportCount<=5 AND EXISTS(SELECT 1 FROM public_definitions d WHERE d.wordId=w.id AND d.reportCount<=5)
-    AND (w.searchText LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM word_spellings a WHERE a.wordId=w.id AND a.searchText LIKE ? ESCAPE '\\') OR EXISTS(SELECT 1 FROM contribution_submissions s WHERE s.wordId=w.id AND s.francoForm LIKE ? ESCAPE '\\')) GROUP BY w.canonicalArabic ORDER BY w.canonicalArabic LIMIT 10`).bind(like,like,like).all();
-  return c.json(rows.results.map(withSpellings));
+  const q=text(c.req.query('q'),'q',200);
+  const published=await withPublicLibrary(c.env,'explore:search',read=>librarySuggestions(read,q));
+  if(published!==undefined)return c.json(published);
+  return c.json(await publicData<Row[]>(c.env,'explore:suggest?'+new URLSearchParams({q})));
 });
 app.post('/contributions',async c=>{
   const user=requireUser(c.get('user'));await checkRate(c,'contribution',30,3600);

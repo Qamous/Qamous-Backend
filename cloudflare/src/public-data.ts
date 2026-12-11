@@ -4,6 +4,7 @@ import { feedCandidatesSql, preparedFeedCandidatesSql, feedItemsQuery } from './
 import { attachProvenance, licenseLink } from './provenance.ts';
 import { seoIndex, seoShard, seoBucket, seoBrowse, seoDialect } from './seo.ts';
 import { validatePublicSeed } from './public-cache-keys.ts';
+import {keywordResults,keywordSearchPage,wordSuggestions} from './keyword-search.ts';
 
 export const RELATED_SAMPLE_SIZE = 100;
 export const PUBLIC_CARD_BUCKET_SIZE = 100;
@@ -188,6 +189,14 @@ export async function resolvePublicData(db: D1Database,key: string,preparedCards
   }
   const related=/^related:([A-Z]{2}):(ar|franco)$/.exec(key);
   if(related) return {results:(await db.prepare(RELATED_CARDS_SQL).bind(related[1],related[2]==='ar'?1:0).all()).results,page:1,limit:6};
+  // Share anonymous discovery results while an edited library is rebuilt.
+  // These keys use the same explore:* moderation and ranking fence as Explore.
+  if(key.startsWith('explore:keyword?')) {
+    const params=new URLSearchParams(key.slice('explore:keyword?'.length)),page=keywordSearchPage(params);
+    if(!page)throw new ApiError(400,'Invalid search page');
+    return keywordResults(db,params.get('q')||'',0,page);
+  }
+  if(key.startsWith('explore:suggest?'))return wordSuggestions(db,new URLSearchParams(key.slice('explore:suggest?'.length)).get('q')||'');
   if(key.startsWith('explore:')) return publicExplore(db,new URLSearchParams(key.slice(8)));
   if(key==='seo-index') return seoIndex(db);
   if(key.startsWith('seo-shard:')) return seoShard(db,seoBucket(key.slice(10)));
