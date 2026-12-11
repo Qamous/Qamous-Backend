@@ -68,3 +68,20 @@ for (const { path, language, verify } of checks) {
     process.exitCode = 1;
   }
 }
+
+// Feeling Lucky loads its word after the HTML renders. Exercise the same-origin
+// API used by the browser so a healthy page shell cannot hide a failed lookup.
+try {
+  const path = '/api/definitions/random-matching';
+  const response = await fetch(new URL(path,base), {
+    redirect:'error', signal:AbortSignal.timeout(15_000),
+    headers:{'User-Agent':'Qamous-Availability/1.0'},
+  });
+  assert.equal(response.status,200,`HTTP ${response.status}`);
+  const rows=await response.json();
+  assert.ok(Array.isArray(rows) && rows.every(row=>row.wordId>0 && hasText(row.definition)), 'invalid random word');
+  console.log(`OK ${path}`);
+} catch(error) {
+  console.error(`FAILED Feeling Lucky: ${error.message}`);
+  process.exitCode=1;
+}
