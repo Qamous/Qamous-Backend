@@ -11,6 +11,7 @@ import {fetchHostedFreeGuard} from '../scripts/hosted-free-guard.mjs';
 import {publicMutationBarrier,refreshPublicMutation,preparePublicMutation} from './public-cache.ts';
 import {resolvePublicMutationScope} from './public-mutation-scope.ts';
 import {correctSeedDefinitions,inspectSeedDefinitions} from './seed-definition-repair.ts';
+import {checkLibraryPublication,libraryCheckSlot} from './library-change-check.mjs';
 
 const encoder=new TextEncoder();
 const checksum=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(value)))).map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -49,6 +50,24 @@ export class QamousImportState extends DurableObject {
     this.storageReady=false;
   }
   async auxiliary(cost){try{return await this.env.READ_BUDGET.getByName(READ_BUDGET_OBJECT).reserveAuxiliaryWrites(cost,'import');}catch{return false;}}
+  async libraryCheckpoint(){
+    if(!await this.initialize())return {};
+    const loaded=await this.objects.get(prefix(this.env)+'checkpoint.json');
+    if(!loaded)return {};
+    const state=JSON.parse(await loaded.text());
+    if(state.manifestHash!==IMPORT_MANIFEST||state.jobHash!==this.env.IMPORT_JOB_HASH)return {};
+    return {jobHash:state.jobHash,cursor:state.cursor,completedRecords:state.completedRecords,inFlight:Boolean(state.inFlight)};
+  }
+  async claimLibraryRefresh(slot){
+    if(libraryCheckSlot(slot)!==slot||!Number.isSafeInteger(slot))return false;
+    const key='last-library-hook-slot';
+    if((await this.ctx.storage.get(key))>=slot||!await this.auxiliary(2))return false;
+    return this.ctx.storage.transaction(async tx=>{
+      if((await tx.get(key))>=slot)return false;
+      await tx.put(key,slot);
+      return true;
+    });
+  }
   async initialize(write=false){
     if(this.storageReady)return true;
     const sql=this.ctx.storage.sql,tables=new Set(sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('import_objects','import_storage')").toArray().map(row=>row.name));
@@ -153,7 +172,21 @@ async function boundedJson(request,maxBytes) {
   return JSON.parse(new TextDecoder().decode(all));
 }
 export default {
-  async scheduled(controller,env,ctx){if(env.PUBLIC_READ_ONLY==='true')return;ctx.waitUntil(runScheduledImports(env,(e,origin)=>coordinator(e).tick(origin)));},
+  async scheduled(controller,env,ctx){
+    if(env.PUBLIC_READ_ONLY==='true')return;
+    const imports=runScheduledImports(env,(e,origin)=>coordinator(e).tick(origin));
+    ctx.waitUntil(imports);
+    if(!env.QAMOUS_LIBRARY_DEPLOY_HOOK||libraryCheckSlot(controller.scheduledTime)===undefined)return;
+    // Wait for this tick's checkpoint, even if the import itself reported an
+    // error. Hook or billing failures are independent of scheduled imports.
+    ctx.waitUntil(imports.catch(()=>{}).then(()=>checkLibraryPublication({
+      hook:env.QAMOUS_LIBRARY_DEPLOY_HOOK,scheduledTime:controller.scheduledTime,jobHash:env.IMPORT_JOB_HASH,
+      checkpoint:()=>coordinator(env).libraryCheckpoint(),revision:()=>env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION).revision(),
+      verifyFree:()=>fetchHostedFreeGuard(env.CLOUDFLARE_READ_TOKEN,JSON.parse(env.FREE_PLAN_BASELINE||'null')),
+      claim:slot=>env.COORDINATOR.getByName('public-library-refresh-clock-v1').claimLibraryRefresh(slot),
+    })).then(outcome=>console.log(JSON.stringify({event:'public_library_refresh',outcome})),
+      ()=>console.error(JSON.stringify({event:'public_library_refresh',outcome:'check-failed'}))));
+  },
   async fetch(request,env){
     const url=new URL(request.url);
     if(url.pathname==='/health'&&request.method==='GET')return response({service:'qamous-import',version:2,staging:'Free SQLite Durable Object',configured:/^[a-f0-9]{64}$/.test(env.IMPORT_JOB_HASH)});
