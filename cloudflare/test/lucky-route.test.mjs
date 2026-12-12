@@ -28,7 +28,7 @@ test('Feeling Lucky serves exactly two visible same-word forms through a stale r
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:worker.outputFiles[0].text,compatibilityDate:'2026-10-19',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],bindings:{ALLOWED_ORIGINS:'https://qamous.org'},outboundService:()=>{throw Error('Network unavailable in local test');}}));
   t.after(()=>mf.dispose());
   const db=await mf.getD1Database('DB');
-  await db.exec(`CREATE TABLE seo_sitemap_buckets(bucket INTEGER PRIMARY KEY);
+  await db.exec(`CREATE TABLE seo_sitemap_buckets(bucket INTEGER PRIMARY KEY); CREATE TABLE dictionary_card_totals(isArabic INTEGER PRIMARY KEY,total INTEGER); INSERT INTO dictionary_card_totals VALUES(0,1),(1,1);
     CREATE TABLE definitions(id INTEGER PRIMARY KEY,wordId INTEGER);
     CREATE TABLE words(id INTEGER PRIMARY KEY,canonicalArabic TEXT,reportCount INTEGER);
     CREATE TABLE dictionary_cards(canonicalArabic TEXT,isArabic INTEGER,wordId INTEGER,definitionId INTEGER,score INTEGER,PRIMARY KEY(canonicalArabic,isArabic));

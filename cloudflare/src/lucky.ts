@@ -2,8 +2,11 @@ import {ApiError} from './data.ts';
 
 // Each range contains at most 1,000 physical word IDs. Sample a successor
 // within its range so even a bucket containing a single sparse ID contributes.
-const bucketsSql=`/* qamous-read:1040 */ SELECT bucket FROM (SELECT bucket FROM seo_sitemap_buckets ORDER BY bucket LIMIT 256)
-  UNION ALL SELECT bucket FROM (SELECT bucket FROM seo_sitemap_buckets ORDER BY bucket DESC LIMIT 256)`;
+const bucketsSql=`/* qamous-read:1040 */ SELECT bucket FROM (
+  SELECT bucket FROM (SELECT bucket FROM seo_sitemap_buckets ORDER BY bucket LIMIT 256)
+  UNION ALL SELECT bucket FROM (SELECT bucket FROM seo_sitemap_buckets ORDER BY bucket DESC LIMIT 256)
+) WHERE EXISTS (SELECT 1 FROM dictionary_card_totals WHERE isArabic=0 AND total>0)
+    AND EXISTS (SELECT 1 FROM dictionary_card_totals WHERE isArabic=1 AND total>0)`;
 const probesSql=`WITH probes(id) AS MATERIALIZED (
   SELECT CASE WHEN j.value<0 THEN (SELECT wordId FROM definitions WHERE id=-j.value)
     ELSE COALESCE(

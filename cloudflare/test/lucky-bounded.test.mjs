@@ -13,7 +13,9 @@ test('live random discovery stays within its small admissions on a sparse 46k-wo
     CREATE VIEW public_definitions AS SELECT * FROM definitions WHERE displayLanguage!='hidden';
     CREATE INDEX definitions_word ON definitions(wordId,isArabic);
     CREATE TABLE dictionary_cards(canonicalArabic TEXT,isArabic INTEGER,wordId INTEGER,definitionId INTEGER,score INTEGER,PRIMARY KEY(canonicalArabic,isArabic)) WITHOUT ROWID;
-    CREATE TABLE seo_sitemap_buckets(bucket INTEGER PRIMARY KEY) WITHOUT ROWID;`.replaceAll('\n',' '));
+    CREATE TABLE seo_sitemap_buckets(bucket INTEGER PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE dictionary_card_totals(isArabic INTEGER PRIMARY KEY,total INTEGER);
+    INSERT INTO dictionary_card_totals VALUES(0,0),(1,0);`.replaceAll('\n',' '));
   const metrics=[];
   const measured={prepare(sql){return {bind:(...args)=>({first:async()=>{const r=await db.prepare(sql).bind(...args).all();metrics.push({rows:r.meta.rows_read,reserve:queryReservation(sql)});return r.results[0]??null;}}),
     all:async()=>{const r=await db.prepare(sql).all();metrics.push({rows:r.meta.rows_read,reserve:queryReservation(sql)});return r;}};}};
@@ -24,7 +26,8 @@ test('live random discovery stays within its small admissions on a sparse 46k-wo
     INSERT INTO definitions(id,wordId,isArabic,displayLanguage) SELECT id,id,0,'en' FROM words;
     INSERT INTO dictionary_cards SELECT canonicalArabic,0,id,id,0 FROM words;
     INSERT INTO definitions(id,wordId,isArabic,displayLanguage,likeCount) VALUES(999,2000000123,1,'ar',5);
-    INSERT INTO dictionary_cards VALUES('123',1,2000000123,999,5);`.replaceAll('\n',' '));
+    INSERT INTO dictionary_cards VALUES('123',1,2000000123,999,5);
+    UPDATE dictionary_card_totals SET total=CASE isArabic WHEN 0 THEN 46000 ELSE 1 END;`.replaceAll('\n',' '));
   // All 36 probes land on a monolingual word; the old ID is used only to find
   // the current survivor at its real, sparse primary key.
   const sample=()=>liveLuckyIds(measured,[2000000123,999],()=>0);
@@ -46,6 +49,10 @@ test('live random discovery stays within its small admissions on a sparse 46k-wo
     WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
     INSERT INTO definitions(id,wordId,isArabic,displayLanguage) SELECT 6000000000+x,2000000123,1,'hidden' FROM n;`.replaceAll('\n',' '));
   await assert.rejects(sample(),{status:503});
+  await db.exec('UPDATE dictionary_card_totals SET total=0 WHERE isArabic=1');
+  const before=metrics.length;
+  assert.deepEqual(await sample(),[]);
+  assert.equal(metrics.length,before+1);
   for(const m of metrics)assert.ok(m.rows<=m.reserve,JSON.stringify(m));
-  t.diagnostic(JSON.stringify({previous:old.meta.rows_read,normal:fast,alias,overfilledWord:metrics.slice(-3)}));
+  t.diagnostic(JSON.stringify({previous:old.meta.rows_read,normal:fast,alias,overfilledWord:metrics.slice(-4,-1),monolingual:metrics.at(-1)}));
 });
