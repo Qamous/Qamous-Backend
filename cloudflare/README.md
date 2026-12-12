@@ -89,6 +89,13 @@ in the temporary build directory.
 The publisher checks the source around the export, validates each generated
 public projection, and verifies the live release after uploading it.
 
+Feeling Lucky returns the visible Arabic and English definitions of one word.
+During an import or edit, each unchanged published word can still be selected
+under its own revision. One eighth of draws against an outdated pool also try
+live ID ranges and previously published IDs as hints. The bounded live search
+can ask for a retry if every sampled word changed or lacks a visible pair.
+The next publication restores uniform selection across the full current pool.
+
 Feed candidates are fresh for 24 hours under their scoped revision. A refresh reads the
 language index in keyset pages of 8,192 candidates. Votes and import packets invalidate
 the affected word and card groups plus discovery before submitting their D1 write.

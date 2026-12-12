@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withPublicLibrary,publishedResources,publishedFeedPrefix} from '../src/public-library.ts';
+import {withPublicLibrary,publishedResources,publishedFeedPrefix,publishedLucky} from '../src/public-library.ts';
 import {checkLibraryConfig} from '../scripts/refresh-public-library.mjs';
 import {libraryLucky} from '../src/extra-library.ts';
 import {readFile} from 'node:fs/promises';
@@ -11,9 +11,9 @@ function fixture({version=2,revision=4,pending=false}={}){
   const PUBLIC_LIBRARY={fetch:async url=>{
     const path=new URL(url).pathname;reads.push(path);
     if(path==='/manifest.json')return Response.json({schema:1,id:release,revision:4});
-    if(path==='/'+release+'/lucky-choices.json')return Response.json([[3]]);
+    if(path==='/'+release+'/lucky-choices.json')return Response.json([[3,4]]);
     if(path==='/'+release+'/words-0.json')return Response.json({7:{canonicalWordId:7,ids:[3]}});
-    if(path==='/'+release+'/cards-0.json')return Response.json({3:{id:3,wordId:7,definitionId:3,arabicWord:'اختبار',definition:'A test',isArabic:1}});
+    if(path==='/'+release+'/cards-0.json')return Response.json({3:{id:3,wordId:7,definitionId:3,arabicWord:'اختبار',definition:'A test',isArabic:1},4:{id:4,wordId:7,definitionId:4,definition:'Other language',isArabic:0}});
     return new Response(null,{status:404});
   }};
   const PUBLIC_CACHE={getByName:()=>({snapshot:async keys=>{
@@ -87,4 +87,18 @@ test('hot immutable feed shards still check moderation on every sample',async()=
   f.env.PUBLIC_CACHE.getByName=()=>({snapshot:async()=>({revision:5,versions:[5],pending:[false]})});
   assert.equal(await publishedFeedPrefix(f.env,0,1),undefined);
   assert.equal(shardReads,2);
+});
+
+test('an unrelated import preserves a current bilingual pair, while a changed or pending word cannot be served',async()=>{
+  const f=fixture();
+  let state={revision:9,versions:[9,4],pending:[false,false]};
+  f.env.PUBLIC_CACHE.getByName=()=>({snapshot:async keys=>{assert.deepEqual(keys,['explore:lucky','word:7']);return state;}});
+  const first=await publishedLucky(f.env,libraryLucky);
+  assert.equal(first.poolCurrent,false);assert.deepEqual(first.rows.map(row=>row.definitionId),[3,4]);
+  state.pending=[true,false];
+  assert.deepEqual((await publishedLucky(f.env,libraryLucky)).rows,first.rows);
+  state.pending=[false,true];
+  assert.equal(await publishedLucky(f.env,libraryLucky),undefined);
+  state={revision:9,versions:[9,9],pending:[false,false]};
+  assert.equal(await publishedLucky(f.env,libraryLucky),undefined);
 });

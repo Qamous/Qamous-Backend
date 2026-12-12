@@ -47,7 +47,7 @@ test('published extra routes match public SQL, including moderation, ranking and
     assert.equal(await libraryWordInfo(read,2),undefined);
     const ranked=await attachProvenance(reader,db.prepare(rankedSql('AND d.wordId=?')).all(0,0,0,1).map(withSpellings));
     assert.deepEqual(await libraryLucky(read,()=>0),ranked);
-    assert.deepEqual(await libraryLucky(read,()=>0.99),[]);
+    assert.deepEqual(await libraryLucky(read,()=>0.99),ranked);
     assert.equal(await libraryLucky(async()=>undefined),undefined);
     assert.deepEqual(await libraryImportProfile(read,'qALAM02'),{id:2,username:'Qalam02',createdAt:'2026-01-02',
       definitions:0,description:'Vocabulary collection. Original sources are credited with each entry.',sources:[]});

@@ -25,8 +25,8 @@ export async function buildExtraLibrary(db,write) {
   if(bucket!==undefined)await write('word-info-'+bucket,wordRows);
 
   // The existing random endpoint samples a bilingual word uniformly, then
-  // picks the highest-scoring visible definition in each script. A moderated
-  // choice can legitimately have one or zero visible results.
+  // picks the highest-scoring visible definition in each script. Only publish
+  // words that still have a visible result in both languages.
   const bilingual=db.prepare(`SELECT wordId FROM public_definitions GROUP BY wordId
     HAVING SUM(isArabic=1)>0 AND SUM(isArabic=0)>0 ORDER BY wordId`).all();
   const candidates=new Map(bilingual.map(({wordId})=>[wordId,[]]));
@@ -34,7 +34,7 @@ export async function buildExtraLibrary(db,write) {
     ORDER BY d.likeCount-d.dislikeCount DESC,d.id) AS ranking FROM public_definitions d JOIN words w ON w.id=d.wordId
     WHERE w.reportCount<=5 AND d.reportCount<=5 ORDER BY d.likeCount-d.dislikeCount DESC,d.id`);
   for(const {id,wordId,ranking} of ranked.iterate())if(ranking===1)candidates.get(wordId)?.push(id);
-  await write('lucky-choices',[...candidates.values()]);
+  await write('lucky-choices',[...candidates.values()].filter(ids=>ids.length===2));
 
   const profiles={};
   const counts=db.prepare(`SELECT u.id,u.username,u.createdAt,COUNT(DISTINCT p.definitionId) AS definitions
