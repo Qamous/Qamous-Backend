@@ -103,7 +103,8 @@ async function publishedValue(key:string,read:Reader):Promise<unknown|undefined>
 // Check the resource versions AFTER reading immutable, version-addressed files.
 // This one coordinator call also detects edits that finished during the read.
 // A missing asset is never authoritative evidence that a word was deleted.
-async function checkedLibrary<T>(env:LibraryEnvironment,keys:string[],load:(read:Reader,release:Manifest)=>Promise<T|undefined>):Promise<T|undefined> {
+async function readRelease<T,R>(env:LibraryEnvironment,load:(read:Reader,release:Manifest)=>Promise<T|undefined>,
+  verify:(result:T,release:Manifest)=>Promise<R|undefined>):Promise<R|undefined> {
   if(!env.PUBLIC_LIBRARY)return;
   try {
     let release=await manifest(env.PUBLIC_LIBRARY);if(!release)return;
@@ -116,12 +117,35 @@ async function checkedLibrary<T>(env:LibraryEnvironment,keys:string[],load:(read
       release=current;result=await load(reader(env.PUBLIC_LIBRARY,release),release);
       if(result===undefined)return;
     }
-    const state=await env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION).snapshot(keys);
-    if(!Number.isSafeInteger(state.revision)||state.revision<release.revision||state.versions.length!==keys.length||
-      state.pending.length!==keys.length||state.pending.some(Boolean)||
-      state.versions.some(version=>!Number.isSafeInteger(version)||version<1||version>release.revision))return;
-    return result;
+    return await verify(result,release);
   }catch{return;}
+}
+
+async function currentScopes(env:LibraryEnvironment,release:Manifest,keys:string[]):Promise<boolean[]> {
+  const state=await env.PUBLIC_CACHE.getByName(PUBLIC_CACHE_REVISION).snapshot(keys);
+  if(!Number.isSafeInteger(state.revision)||state.revision<release.revision||
+    state.versions.length!==keys.length||state.pending.length!==keys.length)return keys.map(()=>false);
+  return state.versions.map((version,i)=>state.pending[i]===false&&Number.isSafeInteger(version)&&version>=1&&version<=release.revision);
+}
+
+function checkedLibrary<T>(env:LibraryEnvironment,keys:string[],load:(read:Reader,release:Manifest)=>Promise<T|undefined>) {
+  return readRelease(env,load,async(result,release)=>(await currentScopes(env,release,keys)).every(Boolean)?result:undefined);
+}
+
+// New words can change the size of the random pool without changing the
+// selected word. An exact-word check is sufficient to retain that *pair*
+// while the global search index is rebuilding, including during an import.
+export function publishedLucky(env:LibraryEnvironment,load:(read:Reader)=>Promise<Row[]|undefined>) {
+  return readRelease(env,read=>load(read),async(rows,release)=>{
+    const keys=['explore:lucky'];
+    if(rows.length)keys.push('word:'+rows[0].wordId);
+    const [poolCurrent,wordCurrent]=await currentScopes(env,release,keys);
+    if(rows.length?!wordCurrent:!poolCurrent)return;
+    return {rows,poolCurrent,recheck:async()=>{
+      const key=rows.length?'word:'+rows[0].wordId:'explore:lucky';
+      return (await currentScopes(env,release,[key]))[0];
+    }};
+  });
 }
 
 export function withPublicLibrary<T>(env:LibraryEnvironment,key:string,load:(read:Reader)=>Promise<T|undefined>){

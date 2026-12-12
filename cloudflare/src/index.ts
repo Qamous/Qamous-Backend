@@ -10,9 +10,10 @@ import { countryCodes } from '../../src/utils/country-codes';
 import { validateWriteRequest, requireJson } from './request-policy';
 import { exploreQuery } from './explore';
 import {keywordSearchPage,keywordResults} from './keyword-search';
-import {withPublicLibrary,libraryVersion} from './public-library';
-import {libraryLucky,libraryWordInfo} from './extra-library';
-import {indexedExploreEligible,libraryExplorePage,libraryKeywordPage,librarySuggestions} from './search-library';
+import {withPublicLibrary,libraryVersion,publishedLucky} from './public-library';
+import {liveLuckyIds} from './lucky';
+import {completeLuckyPair,libraryLucky,libraryWordInfo} from './extra-library';
+import {rankedLibraryCard,indexedExploreEligible,libraryExplorePage,libraryKeywordPage,librarySuggestions} from './search-library';
 import {feedLimit} from './feed-prefix';
 import { feedCandidatesSql, feedScript, shuffledFeed, type FeedCandidate } from './feed';
 import { parseContribution, saveContribution } from './contributions';
@@ -414,11 +415,33 @@ app.get('/definitions/most-liked',async c=>{
   return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(query.resultsSql).bind(user,user,user,limit,(page-1)*limit).all()).results.map(withSpellings)));
 });
 app.get('/definitions/random-matching',async c=>{
-  const published=await withPublicLibrary(c.env,'explore:lucky',libraryLucky);
-  if(published!==undefined)return c.json(await publicReactions(c,published));
-  const word=await c.env.DB.prepare('SELECT wordId FROM public_definitions GROUP BY wordId HAVING SUM(isArabic=1)>0 AND SUM(isArabic=0)>0 ORDER BY random() LIMIT 1').first<{wordId:number}>();
-  if(!word) return c.json([]);const user=c.get('user')?.id||0;
-  return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(rankedSql('AND d.wordId=?')).bind(user,user,user,word.wordId).all()).results.map(withSpellings)));
+  let hints:number[]=[];
+  const published=await publishedLucky(c.env,read=>libraryLucky(read,Math.random,ids=>{hints=ids;}));
+  // While awaiting publication, keep selecting current words from the last
+  // release and spend a bounded fraction of draws discovering new live words.
+  if(published&&(published.poolCurrent||Math.random()<0.875))return c.json(await publicReactions(c,published.rows));
+  let rows:Row[]|undefined;
+  try {
+    const ids=await liveLuckyIds(c.env.DB,hints);
+    if(!ids.length)return c.json([]);
+    const key='items:'+ids.slice().sort((a,b)=>a-b).join(',');
+    const cards=await publicData<Row[]>(c.env,key);
+    const ordered=ids.flatMap(id=>cards.filter(row=>row.definitionId===id));
+    if(completeLuckyPair(ordered))rows=ordered.map(rankedLibraryCard);
+  }catch(error){
+    if(!hints.length||!(readUnavailable(error)||error instanceof ApiError&&error.status===503))throw error;
+  }
+  if(!rows){
+    // The selected published word might have changed during the live read.
+    // Recheck its exact revision before returning a fallback pair.
+    if(published&&await published.recheck().catch(()=>false))rows=published.rows;
+    else {
+      const fallback=await publishedLucky(c.env,read=>libraryLucky(read));
+      if(!fallback)throw new ApiError(503,'A bilingual word changed. Please try again.');
+      rows=fallback.rows;
+    }
+  }
+  return c.json(await publicReactions(c,rows));
 });
 app.get('/definitions/user/:id',async c=>{const user=owner(c,positiveId(c.req.param('id'))).id;return c.json(await attachProvenance(c.env.DB,(await c.env.DB.prepare(personalJoinWord+' WHERE d.userId=? ORDER BY d.id').bind(user,user,user,user).all()).results.map(withWord)));});
 app.get('/definitions/word/:id',async c=>{
